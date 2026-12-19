@@ -176,6 +176,9 @@ pub(crate) struct Behavior {
     pub refuse_prot: bool,
     /// Never answers QUIT.
     pub ignore_quit: bool,
+    /// Answers a listing only once the client has closed TLS on the data
+    /// connection too, or 5 s later.
+    pub await_close: bool,
     /// "120" lines sent before the greeting.
     pub wait_lines: usize,
 }
@@ -198,6 +201,7 @@ impl Default for Behavior {
             refuse_list: false,
             refuse_prot: false,
             ignore_quit: false,
+            await_close: false,
             wait_lines: 0,
         }
     }
@@ -458,6 +462,11 @@ impl Session {
             data.write_all(line.as_bytes()).await?;
         }
         data.shutdown().await?;
+        if self.behavior.await_close {
+            let mut buf = [0u8; 256];
+            let closed = async { while matches!(data.read(&mut buf).await, Ok(n) if n > 0) {} };
+            let _ = tokio::time::timeout(Duration::from_secs(5), closed).await;
+        }
         Ok("226 Listing sent".to_owned())
     }
 }

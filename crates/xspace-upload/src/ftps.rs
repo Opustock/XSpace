@@ -371,6 +371,9 @@ impl Client {
         if last != b'\n' {
             lines += 1;
         }
+        // Some servers answer only once the client has closed TLS on the
+        // data connection too, and wait until their own time runs out.
+        let _ = timeout(self.options.idle, data.stream.shutdown()).await;
         self.finish(data).await?;
         self.binary().await?;
         Ok(lines)
@@ -963,6 +966,26 @@ mod tests {
         assert!(!client.delete("/a.jpg").await.unwrap());
         client.quit().await;
         assert_eq!(server.state().commands.last().unwrap(), "QUIT");
+    }
+
+    #[tokio::test]
+    async fn a_listing_closes_its_tls_before_the_reply_is_awaited() {
+        let (tls, server) = start(Behavior {
+            versions: TLS13_ONLY,
+            await_close: true,
+            ..Behavior::default()
+        })
+        .await;
+        let mut client = connect(&tls, &server).await;
+        let started = Instant::now();
+        assert_eq!(client.list().await.unwrap(), 0);
+        // The server would wait 5 s for the client's side of the close.
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(client.pwd().await.unwrap(), "/");
     }
 
     #[tokio::test]
