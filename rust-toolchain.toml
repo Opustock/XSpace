@@ -1,0 +1,9 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# The Rust that CI and rustup users build with. Homebrew's Rust ignores this file.
+[toolchain]
+channel = "1.100"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

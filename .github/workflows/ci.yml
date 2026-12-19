@@ -1,0 +1,116 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+name: CI
+
+# Every push and pull request runs the scan, rustfmt, clippy and the tests in one Linux job, since each job is
+# billed in whole minutes and a Linux minute costs a tenth of a macOS one. macOS and Windows run only when started
+# by hand (gh workflow run CI --ref main), before a release or when asked. A weekly run scans the whole history.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A pull request's newer runs replace its older ones. Every push gets a group of its own, since a cancelled
+  # push run would leave that push's commits unscanned.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Scan, lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      # The maintainer's private strings, kept as a secret so the repository doesn't publish them. Pull requests
+      # from forks and Dependabot's runs don't get secrets and are scanned with the public rules only; any other
+      # run without them fails.
+      XSPACE_PRIVATE_PATTERNS: ${{ secrets.XSPACE_PRIVATE_PATTERNS }}
+      XSPACE_REQUIRE_PRIVATE_PATTERNS: >-
+        ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request'
+        || github.event.pull_request.head.repo.full_name == github.repository) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        env:
+          # Read-only, for downloading through GitHub's API if github.com's release link fails.
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-install-gitleaks.sh
+
+      # The scan the git hooks run, for anything pushed with the hooks skipped or missing.
+      - name: Scan the new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            scripts/scan.sh range "$BASE..$HEAD"
+          elif [ "$EVENT" = push ] && git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
+            scripts/scan.sh range "$BEFORE..$GITHUB_SHA"
+          else
+            # A first push, the weekly run or a run by hand: every commit, tag and ref name.
+            scripts/scan.sh history
+          fi
+
+      - name: Scan the files
+        run: scripts/scan.sh tree
+
+      - name: Install Rust
+        if: github.event_name != 'schedule'
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.event_name != 'schedule'
+
+      - name: Check formatting
+        if: github.event_name != 'schedule'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: github.event_name != 'schedule'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        if: github.event_name != 'schedule'
+        run: cargo test --workspace --locked
+
+  other-systems:
+    name: Test on ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Test
+        run: cargo test --workspace --locked
