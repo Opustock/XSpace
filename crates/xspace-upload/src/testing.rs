@@ -1,0 +1,492 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! Servers for the transfer tests, on the loopback interface: an FTPS server
+//! that misbehaves on request, an HTTP server for caIssuers, and a CA that
+//! makes the certificates while the tests run, so no key sits in the
+//! repository.
+
+use std::{
+    collections::HashMap,
+    io::{self, Read, Write},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+};
+use rustls::{
+    HandshakeKind, RootCertStore, ServerConfig, SupportedProtocolVersion,
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+};
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
+
+use crate::tls;
+
+pub(crate) const USER: &str = "contributor";
+pub(crate) const PASSWORD: &str = "correct horse";
+
+/// A root, an intermediate under it, and server certificates under that.
+pub(crate) struct Ca {
+    root: CertificateDer<'static>,
+    intermediate: CertifiedIssuer<'static, KeyPair>,
+}
+
+impl Ca {
+    pub(crate) fn new(name: &str) -> Ca {
+        Ca::build(name, None)
+    }
+
+    /// A CA whose intermediate gives a caIssuers address for the root.
+    pub(crate) fn with_root_at(name: &str, url: &str) -> Ca {
+        Ca::build(name, Some(url))
+    }
+
+    fn build(name: &str, root_url: Option<&str>) -> Ca {
+        let root = CertifiedIssuer::self_signed(ca_params(&format!("{name} root")), key()).unwrap();
+        let mut params = ca_params(&format!("{name} intermediate"));
+        if let Some(url) = root_url {
+            params.custom_extensions.push(aia(url));
+        }
+        let intermediate = CertifiedIssuer::signed_by(params, key(), &root).unwrap();
+        Ca {
+            root: root.der().clone(),
+            intermediate,
+        }
+    }
+
+    pub(crate) fn root(&self) -> CertificateDer<'static> {
+        self.root.clone()
+    }
+
+    pub(crate) fn roots(&self) -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.root.clone()).unwrap();
+        roots
+    }
+
+    pub(crate) fn intermediate(&self) -> CertificateDer<'static> {
+        self.intermediate.der().clone()
+    }
+
+    /// A certificate for 127.0.0.1, issued by the intermediate, with a
+    /// caIssuers address when one is given.
+    pub(crate) fn server(
+        &self,
+        ca_issuers: Option<&str>,
+    ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+        let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        if let Some(url) = ca_issuers {
+            params.custom_extensions.push(aia(url));
+        }
+        let key = key();
+        let cert = params.signed_by(&key, &self.intermediate).unwrap();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+        (cert.der().clone(), key)
+    }
+}
+
+fn key() -> KeyPair {
+    KeyPair::generate().unwrap()
+}
+
+fn ca_params(name: &str) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params
+}
+
+/// An authorityInfoAccess extension holding one caIssuers address.
+fn aia(url: &str) -> CustomExtension {
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(content.len())
+            .ok()
+            .filter(|&n| n < 0x80)
+            .unwrap();
+        [&[tag, len], content].concat()
+    }
+    let method = tlv(0x06, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x02]);
+    let location = tlv(0x86, url.as_bytes());
+    let description = tlv(0x30, &[method, location].concat());
+    CustomExtension::from_oid_content(&[1, 3, 6, 1, 5, 5, 7, 1, 1], tlv(0x30, &description))
+}
+
+pub(crate) static TLS12_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
+pub(crate) static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+/// How the test FTPS server behaves.
+#[derive(Clone)]
+pub(crate) struct Behavior {
+    pub versions: &'static [&'static SupportedProtocolVersion],
+    /// TLS 1.3 session tickets sent after each handshake.
+    pub tickets: usize,
+    pub epsv: bool,
+    /// Refuses to overwrite a file, as Dreamstime does.
+    pub refuse_overwrite: bool,
+    /// Waits this long after each read of a file.
+    pub read_pause: Option<Duration>,
+    /// Never reads a file.
+    pub stall: bool,
+    /// Closes the data connection after this many bytes of a file.
+    pub cut_after: Option<usize>,
+    /// Answers a cut transfer with 421 instead of 426.
+    pub busy_on_cut: bool,
+    /// Closes the control connection after this many bytes of a file.
+    pub hang_up_after: Option<usize>,
+    /// Answers STOR only after the data connection's handshake.
+    pub late_reply: bool,
+    /// Never answers STOR, and takes the data connection as it comes.
+    pub silent: bool,
+    /// Sends a line in the clear right after its reply to AUTH TLS.
+    pub inject: bool,
+    pub refuse_list: bool,
+    /// "120" lines sent before the greeting.
+    pub wait_lines: usize,
+}
+
+impl Default for Behavior {
+    fn default() -> Behavior {
+        Behavior {
+            versions: rustls::ALL_VERSIONS,
+            tickets: 2,
+            epsv: true,
+            refuse_overwrite: false,
+            read_pause: None,
+            stall: false,
+            cut_after: None,
+            busy_on_cut: false,
+            hang_up_after: None,
+            late_reply: false,
+            silent: false,
+            inject: false,
+            refuse_list: false,
+            wait_lines: 0,
+        }
+    }
+}
+
+/// What the test FTPS server saw.
+#[derive(Default)]
+pub(crate) struct State {
+    pub files: HashMap<String, Vec<u8>>,
+    /// Transfers that ended in a reset connection rather than at the end of
+    /// the file.
+    pub aborted: usize,
+    /// The files it took as whole, in order.
+    pub whole: Vec<String>,
+    pub data_handshakes: usize,
+    pub data_resumed: usize,
+    /// Every command after AUTH TLS; PASS without its argument.
+    pub commands: Vec<String>,
+}
+
+pub(crate) struct FtpsServer {
+    pub port: u16,
+    state: Arc<Mutex<State>>,
+}
+
+impl FtpsServer {
+    pub(crate) async fn start(
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        behavior: Behavior,
+    ) -> FtpsServer {
+        let mut config = ServerConfig::builder_with_provider(tls::provider())
+            .with_protocol_versions(behavior.versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
+        config.send_tls13_tickets = behavior.tickets;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(State::default()));
+        let session = Session {
+            acceptor: TlsAcceptor::from(Arc::new(config)),
+            behavior,
+            state: state.clone(),
+        };
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let session = session.clone();
+                tokio::spawn(async move {
+                    let _ = session.control(tcp).await;
+                });
+            }
+        });
+        FtpsServer { port, state }
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    acceptor: TlsAcceptor,
+    behavior: Behavior,
+    state: Arc<Mutex<State>>,
+}
+
+impl Session {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    async fn control(self, mut tcp: TcpStream) -> io::Result<()> {
+        for _ in 0..self.behavior.wait_lines {
+            tcp.write_all(b"120 Ready in a minute\r\n").await?;
+        }
+        tcp.write_all(b"220 XSpace test server\r\n").await?;
+        // Byte by byte, so nothing of the TLS handshake is read here.
+        let mut line = Vec::new();
+        loop {
+            match tcp.read_u8().await? {
+                b'\n' => break,
+                byte => line.push(byte),
+            }
+        }
+        if line.strip_suffix(b"\r") != Some(b"AUTH TLS") {
+            return tcp.write_all(b"530 TLS first\r\n").await;
+        }
+        let reply: &[u8] = if self.behavior.inject {
+            b"234 Go ahead\r\n230 Logged in\r\n"
+        } else {
+            b"234 Go ahead\r\n"
+        };
+        tcp.write_all(reply).await?;
+        let mut control = BufReader::new(self.acceptor.accept(tcp).await?);
+        let mut passive = None;
+        let mut user = false;
+        loop {
+            let mut line = String::new();
+            if control.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
+            let seen = if verb == "PASS" { verb } else { line };
+            self.state().commands.push(seen.to_owned());
+            let reply = match verb {
+                "USER" => {
+                    user = arg == USER;
+                    "331 Password please".to_owned()
+                }
+                "PASS" if user && arg == PASSWORD => "230 Logged in".to_owned(),
+                "PASS" => "530 Login incorrect".to_owned(),
+                "PBSZ" | "PROT" | "TYPE" | "NOOP" => "200 OK".to_owned(),
+                "PWD" => "257 \"/\" is the current folder".to_owned(),
+                "EPSV" if self.behavior.epsv => {
+                    let listener = TcpListener::bind("127.0.0.1:0").await?;
+                    let port = listener.local_addr()?.port();
+                    passive = Some(listener);
+                    format!("229 Entering Extended Passive Mode (|||{port}|)")
+                }
+                "PASV" => {
+                    let listener = TcpListener::bind("127.0.0.1:0").await?;
+                    let port = listener.local_addr()?.port();
+                    passive = Some(listener);
+                    // An address that isn't the server's, which clients ignore.
+                    format!(
+                        "227 Entering Passive Mode (10,9,8,7,{},{})",
+                        port >> 8,
+                        port & 0xff
+                    )
+                }
+                "SIZE" => match self.state().files.get(arg) {
+                    Some(file) => format!("213 {}", file.len()),
+                    None => "550 No such file".to_owned(),
+                },
+                "DELE" => match self.state().files.remove(arg) {
+                    Some(_) => "250 Deleted".to_owned(),
+                    None => "550 No such file".to_owned(),
+                },
+                "STOR" => match self.store(&mut control, passive.take(), arg).await? {
+                    Some(reply) => reply,
+                    None => return Ok(()),
+                },
+                "LIST" if self.behavior.refuse_list => "550 No listing here".to_owned(),
+                "LIST" => self.list(&mut control, passive.take()).await?,
+                "QUIT" => return control.write_all(b"221 Bye\r\n").await,
+                _ => "502 Not here".to_owned(),
+            };
+            control.write_all(format!("{reply}\r\n").as_bytes()).await?;
+        }
+    }
+
+    async fn accept(&self, listener: TcpListener) -> io::Result<TlsStream<TcpStream>> {
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let tls = self.acceptor.accept(tcp).await?;
+        let resumed = tls.get_ref().1.handshake_kind() == Some(HandshakeKind::Resumed);
+        let mut state = self.state();
+        state.data_handshakes += 1;
+        state.data_resumed += usize::from(resumed);
+        Ok(tls)
+    }
+
+    /// Takes a file. None when the server hangs up.
+    async fn store<W: AsyncWrite + Unpin>(
+        &self,
+        control: &mut W,
+        passive: Option<TcpListener>,
+        name: &str,
+    ) -> io::Result<Option<String>> {
+        if self.behavior.refuse_overwrite && self.state().files.contains_key(name) {
+            // Closes the data connection before refusing, so the client sees
+            // the reset before the reply.
+            drop(passive);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            return Ok(Some("550 Overwrite permission denied".to_owned()));
+        }
+        let Some(listener) = passive else {
+            return Ok(Some("425 EPSV or PASV first".to_owned()));
+        };
+        if !self.behavior.late_reply && !self.behavior.silent {
+            control.write_all(b"150 Send it\r\n").await?;
+        }
+        let mut data = self.accept(listener).await?;
+        if self.behavior.late_reply {
+            control.write_all(b"150 Send it\r\n").await?;
+        }
+        if self.behavior.stall {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        let mut file = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        let whole = loop {
+            match data.read(&mut buf).await {
+                Ok(0) => break true,
+                Ok(n) => file.extend_from_slice(&buf[..n]),
+                // Like most servers, it doesn't insist on TLS's close_notify:
+                // the end of the connection is the end of the file.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break true,
+                Err(_) => break false,
+            }
+            if self.behavior.hang_up_after.is_some_and(|n| file.len() >= n) {
+                self.keep(name, file, false);
+                return Ok(None);
+            }
+            if self.behavior.cut_after.is_some_and(|n| file.len() >= n) {
+                break false;
+            }
+            if let Some(pause) = self.behavior.read_pause {
+                tokio::time::sleep(pause).await;
+            }
+        };
+        if whole {
+            let _ = data.shutdown().await;
+        }
+        drop(data);
+        self.keep(name, file, whole);
+        let reply = match (whole, self.behavior.busy_on_cut) {
+            (true, _) => "226 Transfer complete",
+            (false, true) => "421 Too busy, closing",
+            (false, false) => "426 Transfer aborted",
+        };
+        Ok(Some(reply.to_owned()))
+    }
+
+    fn keep(&self, name: &str, file: Vec<u8>, whole: bool) {
+        let mut state = self.state();
+        state.files.insert(name.to_owned(), file);
+        if whole {
+            state.whole.push(name.to_owned());
+        } else {
+            state.aborted += 1;
+        }
+    }
+
+    async fn list<W: AsyncWrite + Unpin>(
+        &self,
+        control: &mut W,
+        passive: Option<TcpListener>,
+    ) -> io::Result<String> {
+        let Some(listener) = passive else {
+            return Ok("425 EPSV or PASV first".to_owned());
+        };
+        control.write_all(b"150 Listing\r\n").await?;
+        let mut data = self.accept(listener).await?;
+        let names: Vec<String> = self.state().files.keys().cloned().collect();
+        for name in names {
+            let line = format!("-rw-r--r-- 1 ftp ftp 1 Dec 19 10:00 {name}\r\n");
+            data.write_all(line.as_bytes()).await?;
+        }
+        data.shutdown().await?;
+        Ok("226 Listing sent".to_owned())
+    }
+}
+
+/// An HTTP server that answers every request the same way and keeps the
+/// connection open afterwards, as some do. It runs on a thread of its own, so
+/// a blocking fetch can reach it from inside a handshake.
+pub(crate) struct HttpServer {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    body: Arc<Mutex<Vec<u8>>>,
+}
+
+impl HttpServer {
+    pub(crate) fn start(body: Vec<u8>) -> HttpServer {
+        HttpServer::answering("200 OK", body)
+    }
+
+    pub(crate) fn answering(status: &'static str, body: Vec<u8>) -> HttpServer {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let body = Arc::new(Mutex::new(body));
+        let (counter, answer) = (hits.clone(), body.clone());
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = answer.lock().unwrap().clone();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/pkix-cert\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                open.push(stream);
+            }
+        });
+        HttpServer { port, hits, body }
+    }
+
+    pub(crate) fn set_body(&self, body: Vec<u8>) {
+        *self.body.lock().unwrap() = body;
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/intermediate.der", self.port)
+    }
+
+    pub(crate) fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
