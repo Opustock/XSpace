@@ -1,0 +1,11 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# gitleaks' default rules, which know hundreds of token and key formats. XSpace's own rules (home-folder paths, email
+# addresses, CI skip markers and files that must never be committed) live in scripts/scan.sh, which applies them
+# itself to every file, including the ones gitleaks would skip as binary or allow by name.
+title = "XSpace"
+
+[extend]
+useDefault = true

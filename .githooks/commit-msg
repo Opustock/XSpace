@@ -1,0 +1,12 @@
+#!/bin/sh
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+# XSpace's commit-msg hook, installed into .git/hooks by scripts/setup.sh. It runs the checkout's own scripts/scan.sh, and
+# refuses when there's none, as on a branch from before the scan existed, rather than let anything through unscanned.
+scan="$(git rev-parse --show-toplevel)/scripts/scan.sh"
+if [ ! -x "$scan" ]; then
+    echo "✘ This checkout has no scripts/scan.sh, so nothing can be checked, and git won't commit. Switch to a branch that has it." >&2
+    exit 1
+fi
+exec "$scan" message "$1"
