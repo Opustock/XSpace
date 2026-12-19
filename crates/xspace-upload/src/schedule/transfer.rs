@@ -1,0 +1,338 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use tokio::{
+    fs,
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+};
+
+use super::{
+    ATTEMPTS, Event, Failure, File, Item, Job, Open, Outcome, Signal, State, Stop, backoff,
+    pace::Window, stopping,
+};
+use crate::{agency::Protocol, check::Error, ftps, net::Reached, sftp};
+
+const TICK: Duration = Duration::from_millis(250);
+const SETTLE: Duration = Duration::from_secs(1);
+const CLEANUP_LIMIT: Duration = Duration::from_secs(30);
+/// Both clients report zero as soon as the server accepts STOR or OPEN.
+/// Until then the name is not ours, even if the connection breaks.
+const NOT_OPEN: u64 = u64::MAX;
+
+impl Job {
+    pub(super) async fn connect(&self) -> Result<Open, Error> {
+        let login = self.target.login();
+        let agency = self.agency.id;
+        let started = Instant::now();
+        let (open, tls) = match self.agency.protocol {
+            Protocol::Ftps => {
+                let roots = self.trust.tls()?;
+                let client = ftps::Client::connect(&roots, &login, self.options.ftps)
+                    .await
+                    .map_err(Error::Ftps)?;
+                let version = client.tls_version();
+                (Open::Ftps(Box::new(client)), Some(version))
+            }
+            Protocol::Sftp => {
+                let mut reached = Reached::default();
+                let result = sftp::Client::open(
+                    self.trust.known_hosts(),
+                    &login,
+                    self.options.sftp,
+                    &mut reached,
+                )
+                .await;
+                if let Some(key) = reached.host_key.filter(|k| k.learned) {
+                    self.emit(Event::Learned { agency, key });
+                }
+                (Open::Sftp(Box::new(result.map_err(Error::Sftp)?)), None)
+            }
+        };
+        let took = started.elapsed();
+        self.queue.lock().unwrap().reference.connected(took);
+        self.emit(Event::Connected { agency, took, tls });
+        Ok(open)
+    }
+}
+
+impl Open {
+    async fn size(&mut self, name: &str) -> Result<Option<u64>, Error> {
+        match self {
+            Self::Ftps(c) => c.size(name).await.map_err(Error::Ftps),
+            Self::Sftp(c) => c.size(name).await.map_err(Error::Sftp),
+        }
+    }
+
+    async fn delete(&mut self, name: &str) -> Result<bool, Error> {
+        match self {
+            Self::Ftps(c) => c.delete(name).await.map_err(Error::Ftps),
+            Self::Sftp(c) => c.delete(name).await.map_err(Error::Sftp),
+        }
+    }
+
+    async fn store(
+        &mut self,
+        name: &str,
+        body: fs::File,
+        size: u64,
+        bytes: &AtomicU64,
+    ) -> Result<Option<bool>, Error> {
+        let progress = |sent| bytes.store(sent, Relaxed);
+        match self {
+            Self::Ftps(c) => c
+                .store(name, body, size, progress)
+                .await
+                .map(|s| Some(s.resumed))
+                .map_err(Error::Ftps),
+            Self::Sftp(c) => c
+                .store(name, body, size, progress)
+                .await
+                .map(|_| None)
+                .map_err(Error::Sftp),
+        }
+    }
+}
+
+/// Open afresh on each attempt. A file replaced since the preview mustn't
+/// turn into a link to another file, a pipe or a directory.
+async fn source(file: &File) -> Result<fs::File, Failure> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let body = options.open(&file.path).await.map_err(Failure::Source)?;
+    let meta = body.metadata().await.map_err(Failure::Source)?;
+    #[cfg(unix)]
+    let identity = Some(crate::scan::identity(&meta));
+    #[cfg(windows)]
+    let identity = crate::scan::identity(&body, &meta);
+    if !meta.is_file() || meta.len() != file.size || identity.is_none() || identity != file.identity
+    {
+        return Err(Failure::Changed);
+    }
+    Ok(body)
+}
+
+impl Item<'_> {
+    async fn prepare(&self, open: &mut Option<Open>, name: &str) -> Result<fs::File, Failure> {
+        let body = source(&self.job.files[self.index]).await?;
+        if matches!(open, Some(Open::Sftp(c)) if !c.usable()) {
+            *open = None;
+        }
+        let client = match open {
+            Some(client) => client,
+            None => {
+                let connected = self
+                    .job
+                    .connect()
+                    .await
+                    .map_err(|e| Failure::Connection(self.job.connection_error(e)))?;
+                open.insert(connected)
+            }
+        };
+        // STOR can overwrite an earlier upload. Also check on retries, in
+        // case the old connection published its file late.
+        match client.size(name).await {
+            Ok(None) => Ok(body),
+            Ok(Some(_)) => Err(Failure::Exists),
+            Err(error) => {
+                *open = None;
+                Err(Failure::Connection(Arc::new(error)))
+            }
+        }
+    }
+
+    pub(super) async fn transfer(&self, open: &mut Option<Open>, stop: &mut Signal) -> Outcome {
+        let file = &self.job.files[self.index];
+        let leaf = file.name.as_deref().unwrap();
+        let name = match self.job.agency.folder(file.kind) {
+            // Relative to the login folder, which needn't be the SFTP root.
+            "/" => leaf.to_owned(),
+            folder => format!("{folder}/{leaf}"),
+        };
+        let started = Instant::now();
+        let body = tokio::select! {
+            biased;
+            () = stopping(stop, Stop::Now) => return Outcome::Stopped,
+            result = self.prepare(open, &name) => match result {
+                Ok(body) => body,
+                Err(error) => return Outcome::Failed(error),
+            }
+        };
+        let bytes = AtomicU64::new(NOT_OPEN);
+        let outcome = self
+            .monitor(open.as_mut().unwrap(), &name, body, &bytes, stop)
+            .await;
+        if matches!(outcome, Outcome::Sent { .. }) {
+            self.job
+                .queue
+                .lock()
+                .unwrap()
+                .reference
+                .sent(file.size, started.elapsed());
+            return outcome;
+        }
+        let mut old = open.take().unwrap();
+        let sent = bytes.into_inner();
+        if sent == NOT_OPEN {
+            return outcome;
+        }
+        // A stop after the last progress report is not a lost final reply:
+        // the client might not even have sent CLOSE. Never claim success.
+        let lost = lost_reply(&outcome);
+        let uncertain = lost || (sent == file.size && matches!(outcome, Outcome::Stopped));
+        // Even an immediate stop must wait for cleanup, but not indefinitely.
+        let repair = async {
+            if sent < file.size
+                && interrupted(&outcome)
+                && let Open::Ftps(client) = &mut old
+            {
+                client
+                    .wait_for_abort()
+                    .await
+                    .map_err(|e| Arc::new(Error::Ftps(e)))?;
+            }
+            drop(old);
+            self.recover(open, &name, file.size, uncertain).await
+        };
+        match timeout(CLEANUP_LIMIT, repair).await {
+            Err(_) => Outcome::Failed(Failure::Cleanup(None)),
+            Ok(Err(e)) => Outcome::Failed(Failure::Cleanup(Some(e))),
+            Ok(Ok(Remote::Whole)) if sent == file.size && lost => Outcome::Sent {
+                resumed: None,
+                by_size: true,
+            },
+            Ok(Ok(Remote::Whole | Remote::Unconfirmed)) => Outcome::Failed(Failure::Unconfirmed),
+            Ok(Ok(Remote::Unsafe)) => Outcome::Failed(Failure::Cleanup(None)),
+            Ok(Ok(Remote::Removed | Remote::Absent)) => outcome,
+        }
+    }
+
+    async fn monitor(
+        &self,
+        client: &mut Open,
+        name: &str,
+        body: fs::File,
+        bytes: &AtomicU64,
+        stop: &mut Signal,
+    ) -> Outcome {
+        let size = self.job.files[self.index].size;
+        let store = client.store(name, body, size, bytes);
+        tokio::pin!(store);
+        let mut tick = interval(TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut window = Window::default();
+        loop {
+            tokio::select! {
+                biased;
+                () = stopping(stop, Stop::Now) => return Outcome::Stopped,
+                result = &mut store => return match result {
+                    Ok(resumed) => Outcome::Sent { resumed, by_size: false },
+                    Err(error) => Outcome::Failed(Failure::Connection(Arc::new(error))),
+                },
+                _ = tick.tick() => {
+                    let sent = bytes.load(Relaxed);
+                    if sent == NOT_OPEN {
+                        continue;
+                    }
+                    let reference = self.job.queue.lock().unwrap().reference;
+                    let pace = window.sample(sent, size, reference, backoff(self.attempt) + SETTLE);
+                    self.report(State::Progress { bytes: sent, bps: pace.bps, slow: pace.slow });
+                    if pace.restart && self.attempt < ATTEMPTS && stop.borrow().is_none() {
+                        return Outcome::Failed(Failure::Trickle);
+                    }
+                }
+            }
+        }
+    }
+
+    /// AWS can publish a partial file asynchronously after disconnection.
+    /// Give it time to appear, never delete a full or larger file, and check
+    /// the result even when the server says the delete succeeded.
+    async fn recover(
+        &self,
+        open: &mut Option<Open>,
+        name: &str,
+        size: u64,
+        uncertain: bool,
+    ) -> Result<Remote, Arc<Error>> {
+        let mut fresh = self
+            .job
+            .reconnect()
+            .await
+            .map_err(|e| self.job.connection_error(e))?;
+        let mut seen = fresh.size(name).await?;
+        if seen.is_none() {
+            sleep(SETTLE).await;
+            seen = fresh.size(name).await?;
+        }
+        // Writes already in the server's queue can still be reaching the
+        // file. Don't remove it while it is growing.
+        let state = loop {
+            match seen {
+                Some(n) if n == size => break Remote::Whole,
+                // After a lost final reply the agency may have moved a whole
+                // upload away. Even a shorter file could be a replacement.
+                _ if uncertain => break Remote::Unconfirmed,
+                None => break Remote::Absent,
+                Some(n) if n > size => break Remote::Unsafe,
+                Some(n) => {
+                    sleep(SETTLE).await;
+                    seen = fresh.size(name).await?;
+                    if seen == Some(n) {
+                        let deleted = fresh.delete(name).await?;
+                        if fresh.size(name).await?.is_some() || !deleted {
+                            break Remote::Unsafe;
+                        }
+                        break Remote::Removed;
+                    }
+                }
+            }
+        };
+        *open = Some(fresh);
+        Ok(state)
+    }
+}
+
+enum Remote {
+    Whole,
+    Unconfirmed,
+    Absent,
+    Removed,
+    Unsafe,
+}
+
+fn interrupted(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Stopped | Outcome::Failed(Failure::Trickle) => true,
+        Outcome::Failed(Failure::Connection(e)) => matches!(
+            e.as_ref(),
+            Error::Ftps(ftps::Error::Stalled | ftps::Error::Source(_) | ftps::Error::Changed)
+        ),
+        _ => false,
+    }
+}
+
+fn lost_reply(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Failed(Failure::Connection(e)) => matches!(
+            e.as_ref(),
+            Error::Ftps(ftps::Error::Unconfirmed) | Error::Sftp(sftp::Error::Unconfirmed)
+        ),
+        _ => false,
+    }
+}

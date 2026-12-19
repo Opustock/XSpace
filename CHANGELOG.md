@@ -16,3 +16,4 @@ All notable changes to XSpace are recorded here. The format follows
   the system's credential store.
 - "Try logging in" in `/accounts`, and `xspace accounts test <agency>`, log in to the agency and read its folder
   without changing anything.
+- Upload skips symbolic links even when you select the link itself.

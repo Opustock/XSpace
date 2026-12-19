@@ -116,8 +116,10 @@ pub enum Error {
     Unavailable(Reply),
     /// The server refused a command.
     Refused(Reply),
-    /// The server didn't confirm the transfer.
+    /// The server refused the transfer.
     Transfer(Reply),
+    /// All the data went out, but the final reply was lost.
+    Unconfirmed,
     /// Nothing went out for `Options::idle`.
     Stalled,
     /// The file being sent couldn't be read.
@@ -144,6 +146,7 @@ impl Error {
             Error::Unavailable(_) => "unavailable",
             Error::Refused(_) => "refused",
             Error::Transfer(_) => "transfer",
+            Error::Unconfirmed => "unconfirmed",
             Error::Stalled => "stalled",
             Error::Source(_) => "source",
             Error::Changed => "changed",
@@ -380,7 +383,8 @@ impl Client {
     }
 
     /// Sends `size` bytes from `body` to `path`, calling `progress` with the
-    /// bytes sent so far after each part. The file counts as sent only once
+    /// bytes sent so far: zero once STOR is accepted, then after each part.
+    /// The file counts as sent only once
     /// the server confirms it, and a body that isn't `size` long is never
     /// confirmed.
     pub async fn store<R>(
@@ -396,6 +400,7 @@ impl Client {
         check_argument(path)?;
         self.binary().await?;
         let mut data = self.transfer(&format!("STOR {path}")).await?;
+        progress(0);
         let sent = match send(
             &mut body,
             size,
@@ -412,11 +417,24 @@ impl Client {
             }
         };
         let resumed = data.resumed;
-        self.finish(data).await?;
+        self.finish(data).await.map_err(|e| match e {
+            Error::Timeout | Error::Network(_) | Error::Protocol => Error::Unconfirmed,
+            other => other,
+        })?;
         Ok(Stored {
             bytes: sent,
             resumed,
         })
+    }
+
+    /// After dropping an unfinished STOR, the server may still be draining
+    /// its socket. Wait for its reply before another connection examines the
+    /// file. Never issue another command on this connection.
+    pub(crate) async fn wait_for_abort(&mut self) -> Result<(), Error> {
+        match self.control.reply().await {
+            Ok(_) | Err(Error::Network(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Back to TYPE I after a listing, also one that failed: in TYPE A a
@@ -957,6 +975,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored.bytes, 300_000);
         assert!(seen.len() > 1 && seen.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(seen.first(), Some(&0));
         assert_eq!(seen.last(), Some(&300_000));
         assert_eq!(server.state().files["/a.jpg"], body);
         assert_eq!(client.size("/a.jpg").await.unwrap(), Some(300_000));
@@ -1253,7 +1272,7 @@ mod tests {
             .store("/slow.mp4", &body[..], 1 << 20, |_| reports += 1)
             .await
             .unwrap();
-        assert_eq!(reports, 16);
+        assert_eq!(reports, 17);
         assert_eq!(server.state().files["/slow.mp4"], body);
     }
 

@@ -53,7 +53,7 @@ impl Trust {
         &self.known
     }
 
-    fn tls(&self) -> Result<Arc<Tls>, Error> {
+    pub(crate) fn tls(&self) -> Result<Arc<Tls>, Error> {
         let mut roots = self.roots.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tls) = roots.as_ref() {
             return Ok(tls.clone());
@@ -64,7 +64,7 @@ impl Trust {
     }
 }
 
-/// Why a check failed.
+/// Why a connection, login or transfer failed.
 #[derive(Debug)]
 pub enum Error {
     Ftps(ftps::Error),
@@ -144,14 +144,14 @@ pub struct Failed {
     pub error: Error,
 }
 
-/// A logged-in connection, kept for its goodbye.
-enum Open {
+/// A logged-in connection.
+pub(crate) enum Open {
     Ftps(Box<ftps::Client>),
     Sftp(Box<sftp::Client>),
 }
 
 impl Open {
-    async fn quit(self) {
+    pub(crate) async fn quit(self) {
         match self {
             Open::Ftps(client) => client.quit().await,
             Open::Sftp(client) => client.quit().await,
@@ -254,6 +254,17 @@ pub struct Target {
     pub password: String,
 }
 
+impl Target {
+    pub(crate) fn login(&self) -> Login<'_> {
+        Login {
+            host: &self.host,
+            port: self.port,
+            username: &self.username,
+            password: &self.password,
+        }
+    }
+}
+
 /// A check under way on a thread of its own. Dropping it stops the check,
 /// which closes its connection.
 pub struct Running {
@@ -305,12 +316,7 @@ fn spawn(trust: Arc<Trust>, target: Target, limit: Duration) -> Running {
             else {
                 return;
             };
-            let login = Login {
-                host: &target.host,
-                port: target.port,
-                username: &target.username,
-                password: &target.password,
-            };
+            let login = target.login();
             let goodbye = runtime.block_on(async {
                 tokio::select! {
                     (outcome, open) = within(limit, &trust, target.protocol, &login) => {
@@ -334,7 +340,7 @@ fn spawn(trust: Arc<Trust>, target: Target, limit: Duration) -> Running {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use tokio::{io::AsyncReadExt, net::TcpListener};
@@ -354,7 +360,7 @@ mod tests {
         }
     }
 
-    fn target(protocol: Protocol, port: u16) -> Target {
+    pub(crate) fn target(protocol: Protocol, port: u16) -> Target {
         Target {
             protocol,
             host: "127.0.0.1".to_owned(),
@@ -366,7 +372,7 @@ mod tests {
 
     /// A record of host keys in a folder of its own and, when there's a CA,
     /// TLS that trusts it alone.
-    fn trust(dir: &TempDir, ca: Option<&Ca>) -> Trust {
+    pub(crate) fn trust(dir: &TempDir, ca: Option<&Ca>) -> Trust {
         let trust = Trust::new(dir.0.join("known_hosts"));
         if let Some(ca) = ca {
             *trust.roots.lock().unwrap() = Some(Arc::new(Tls::with_roots(ca.roots()).unwrap()));
@@ -374,7 +380,7 @@ mod tests {
         trust
     }
 
-    async fn ftps_server(behavior: Behavior) -> (Ca, FtpsServer) {
+    pub(crate) async fn ftps_server(behavior: Behavior) -> (Ca, FtpsServer) {
         let ca = Ca::new("XSpace test");
         let (cert, key) = ca.server(None);
         let server = FtpsServer::start(vec![cert, ca.intermediate()], key, behavior).await;

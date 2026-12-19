@@ -405,8 +405,9 @@ impl Client {
         result
     }
 
-    /// Sends `size` bytes from `body` to `path`, calling `progress` with the
-    /// bytes the server has confirmed so far. The file counts as sent only
+    /// Sends `size` bytes from `body` to a new file at `path`, calling `progress` with the
+    /// bytes confirmed so far: zero once OPEN succeeds, then after each
+    /// confirmed write. The file counts as sent only
     /// once the server confirms its close, which is never asked for a body
     /// that isn't `size` long or a transfer that went wrong: the connection
     /// is cut instead, also when the returned future is dropped.
@@ -424,7 +425,8 @@ impl Client {
         self.begin()?;
         // From the open on, the file may be open on the server.
         let unfinished = Unfinished(Some(&self.cutter.0));
-        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
+        // Another writer can create the file between STAT and OPEN.
+        let flags = OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE;
         let opened = within(
             self.options.reply,
             self.sftp.open(path, flags, FileAttributes::empty()),
@@ -439,6 +441,7 @@ impl Client {
             }
             Err(err) => return Err(err),
         };
+        progress(0);
         send(
             &self.sftp,
             handle.as_bytes(),
@@ -985,6 +988,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored.bytes, 300_000);
         assert!(seen.len() > 1 && seen.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(seen.first(), Some(&0));
         assert_eq!(seen.last(), Some(&300_000));
         assert_eq!(server.state().files["/a.jpg"], body);
         assert_eq!(server.state().whole, ["/a.jpg"]);
@@ -1271,6 +1275,19 @@ mod tests {
         assert!(server.saw(|s| s.partial.len() == 2).await);
         assert!(server.state().whole.is_empty());
         assert!(!closed(&server, "/short.jpg") && !closed(&server, "/growing.mov"));
+    }
+
+    #[tokio::test]
+    async fn a_file_that_appears_before_open_is_not_truncated() {
+        let (_dir, known, server) = start(SftpBehavior::default()).await;
+        let mut client = connect(&known, &server).await;
+        assert_eq!(client.size("a.mp4").await.unwrap(), None);
+        server.state().files.insert("a.mp4".into(), b"old".to_vec());
+        let result = client
+            .store("a.mp4", &b"new"[..], 3, |_| panic!("opened"))
+            .await;
+        assert!(matches!(result, Err(Error::Refused(_))));
+        assert_eq!(server.state().files["a.mp4"], b"old");
     }
 
     #[tokio::test]

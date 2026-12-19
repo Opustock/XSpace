@@ -10,7 +10,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -155,14 +155,25 @@ pub(crate) struct Behavior {
     pub epsv: bool,
     /// Refuses to overwrite a file, as Dreamstime does.
     pub refuse_overwrite: bool,
+    pub size_pause: Option<Duration>,
     /// Waits this long after each read of a file.
     pub read_pause: Option<Duration>,
     /// Never reads a file.
     pub stall: bool,
     /// Closes the data connection after this many bytes of a file.
     pub cut_after: Option<usize>,
+    /// How long a partial file takes to appear after a reset.
+    pub abort_pause: Option<Duration>,
+    /// Apply cut_after and read_pause only to the first n transfers.
+    pub faults: Option<usize>,
     /// Answers a cut transfer with 421 instead of 426.
     pub busy_on_cut: bool,
+    /// Lose the control connection in place of a 226.
+    pub lose_final: bool,
+    /// Move finished files out of the upload folder immediately.
+    pub move_files: bool,
+    /// Reply to DELE without deleting, with this code.
+    pub ignore_delete: Option<u16>,
     /// Closes the control connection after this many bytes of a file.
     pub hang_up_after: Option<usize>,
     /// Answers STOR only after the data connection's handshake.
@@ -190,10 +201,16 @@ impl Default for Behavior {
             tickets: 2,
             epsv: true,
             refuse_overwrite: false,
+            size_pause: None,
             read_pause: None,
             stall: false,
             cut_after: None,
+            abort_pause: None,
+            faults: None,
             busy_on_cut: false,
+            lose_final: false,
+            move_files: false,
+            ignore_delete: None,
             hang_up_after: None,
             late_reply: false,
             silent: false,
@@ -220,6 +237,8 @@ pub(crate) struct State {
     pub data_resumed: usize,
     /// Every command after AUTH TLS; PASS without its argument.
     pub commands: Vec<String>,
+    /// Scripted replies to successful logins, before the usual 230.
+    pub logins: VecDeque<u16>,
 }
 
 pub(crate) struct FtpsServer {
@@ -310,12 +329,20 @@ impl Session {
             let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
             let seen = if verb == "PASS" { verb } else { line };
             self.state().commands.push(seen.to_owned());
+            if verb == "SIZE"
+                && let Some(pause) = self.behavior.size_pause
+            {
+                tokio::time::sleep(pause).await;
+            }
             let reply = match verb {
                 "USER" => {
                     user = arg == USER;
                     "331 Password please".to_owned()
                 }
-                "PASS" if user && arg == PASSWORD => "230 Logged in".to_owned(),
+                "PASS" if user && arg == PASSWORD => match self.state().logins.pop_front() {
+                    Some(code) => format!("{code} Login"),
+                    None => "230 Logged in".to_owned(),
+                },
                 "PASS" => "530 Login incorrect".to_owned(),
                 "PROT" if self.behavior.refuse_prot => "534 Not here".to_owned(),
                 "PBSZ" | "PROT" | "TYPE" | "NOOP" => "200 OK".to_owned(),
@@ -341,6 +368,7 @@ impl Session {
                     Some(file) => format!("213 {}", file.len()),
                     None => "550 No such file".to_owned(),
                 },
+                "DELE" if let Some(code) = self.behavior.ignore_delete => format!("{code} Ignored"),
                 "DELE" => match self.state().files.remove(arg) {
                     Some(_) => "250 Deleted".to_owned(),
                     None => "550 No such file".to_owned(),
@@ -395,6 +423,10 @@ impl Session {
             control.write_all(b"150 Send it\r\n").await?;
         }
         let mut data = self.accept(listener).await?;
+        let faulty = self
+            .behavior
+            .faults
+            .is_none_or(|n| self.state().data_handshakes <= n);
         if self.behavior.late_reply {
             control.write_all(b"150 Send it\r\n").await?;
         }
@@ -416,10 +448,10 @@ impl Session {
                 self.keep(name, file, false);
                 return Ok(None);
             }
-            if self.behavior.cut_after.is_some_and(|n| file.len() >= n) {
+            if faulty && self.behavior.cut_after.is_some_and(|n| file.len() >= n) {
                 break false;
             }
-            if let Some(pause) = self.behavior.read_pause {
+            if faulty && let Some(pause) = self.behavior.read_pause {
                 tokio::time::sleep(pause).await;
             }
         };
@@ -427,7 +459,16 @@ impl Session {
             let _ = data.shutdown().await;
         }
         drop(data);
+        if !whole && let Some(pause) = self.behavior.abort_pause {
+            tokio::time::sleep(pause).await;
+        }
         self.keep(name, file, whole);
+        if whole && self.behavior.move_files {
+            self.state().files.remove(name);
+        }
+        if whole && self.behavior.lose_final {
+            return Ok(None);
+        }
         let reply = match (whole, self.behavior.busy_on_cut) {
             (true, _) => "226 Transfer complete",
             (false, true) => "421 Too busy, closing",
@@ -550,6 +591,10 @@ pub(crate) struct SftpBehavior {
     pub stall_after: Option<usize>,
     /// Drops the connection once a file has this many bytes.
     pub cut_after: Option<usize>,
+    /// Apply cut_after and write_pause only to the first n connections.
+    pub faults: Option<usize>,
+    /// Publish a cut file only after the first stat on a fresh connection.
+    pub late_partial: bool,
     /// Answers writes with a failure once a file has this many bytes, as a
     /// full disk would.
     pub fail_after: Option<usize>,
@@ -572,6 +617,8 @@ impl Default for SftpBehavior {
             write_pause: None,
             stall_after: None,
             cut_after: None,
+            faults: None,
+            late_partial: false,
             fail_after: None,
             close_pause: None,
             refuse_open: false,
@@ -591,6 +638,7 @@ pub(crate) struct SftpState {
     /// The files still open when their connection ended, which AWS Transfer
     /// keeps as they are (PARTIAL_CLOSE).
     pub partial: Vec<String>,
+    pending: HashMap<String, Vec<u8>>,
     /// Passwords tried.
     pub logins: usize,
     /// "open", "close" and "remove", each with its file.
@@ -677,7 +725,12 @@ impl server::Handler for Ssh {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        self.state.lock().unwrap().logins += 1;
+        let mut state = self.state.lock().unwrap();
+        state.logins += 1;
+        if self.behavior.faults.is_some_and(|n| state.logins > n) {
+            self.behavior.cut_after = None;
+            self.behavior.write_pause = None;
+        }
         Ok(if user == USER && password == PASSWORD {
             Auth::Accept
         } else {
@@ -815,10 +868,16 @@ impl russh_sftp::server::Handler for Files {
         if self.behavior.refuse_open {
             return Err(StatusCode::PermissionDenied.with_message("Permission denied"));
         }
-        if !flags.contains(OpenFlags::WRITE | OpenFlags::TRUNCATE) {
+        if !flags.contains(OpenFlags::WRITE | OpenFlags::CREATE) {
             return Err(StatusCode::OpUnsupported.into());
         }
-        self.state().files.insert(filename.clone(), Vec::new());
+        {
+            let mut state = self.state();
+            if flags.contains(OpenFlags::EXCLUDE) && state.files.contains_key(&filename) {
+                return Err(StatusCode::Failure.into());
+            }
+            state.files.insert(filename.clone(), Vec::new());
+        }
         let handle = self.add(Open::File(filename));
         Ok(Handle {
             id,
@@ -849,7 +908,14 @@ impl russh_sftp::server::Handler for Files {
         };
         if self.behavior.cut_after.is_some_and(|n| len >= n) {
             self.open.remove(&handle_key(&handle));
-            self.state().partial.push(name);
+            {
+                let mut state = self.state();
+                if self.behavior.late_partial {
+                    let file = state.files.remove(&name).unwrap();
+                    state.pending.insert(name.clone(), file);
+                }
+                state.partial.push(name);
+            }
             self.cut.notify_one();
             std::future::pending::<()>().await;
         }
@@ -890,7 +956,12 @@ impl russh_sftp::server::Handler for Files {
     }
 
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusReply> {
-        match self.state().files.get(&path) {
+        let mut state = self.state();
+        if let Some(file) = state.pending.remove(&path) {
+            state.files.insert(path, file);
+            return Err(StatusCode::NoSuchFile.into());
+        }
+        match state.files.get(&path) {
             Some(file) => Ok(Attrs {
                 id,
                 attrs: FileAttributes {

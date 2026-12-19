@@ -4149,6 +4149,7 @@ dependencies = [
 name = "xspace-upload"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rand 0.10.5",
  "rcgen",
  "russh",
@@ -4158,6 +4159,7 @@ dependencies = [
  "socket2",
  "tokio",
  "tokio-rustls",
+ "windows-sys 0.61.2",
  "xspace-core",
 ]
 

@@ -320,6 +320,7 @@ mod tests {
             name: Some("a\nb.jpg".into()),
             ext: ".jpg".into(),
             size: 1,
+            identity: None,
             kind: None,
             image: None,
             source: 0,

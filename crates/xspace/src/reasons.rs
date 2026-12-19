@@ -84,6 +84,7 @@ mod tests {
             ftps::Error::Unavailable(reply()),
             ftps::Error::Refused(reply()),
             ftps::Error::Transfer(reply()),
+            ftps::Error::Unconfirmed,
             ftps::Error::Stalled,
             ftps::Error::Source(io()),
             ftps::Error::Changed,

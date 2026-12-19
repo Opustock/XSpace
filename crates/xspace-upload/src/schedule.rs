@@ -1,0 +1,523 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! One queue per agency. Workers keep a connection across files, but never
+//! across an interrupted transfer. Only the caller knows about the screen,
+//! the upload record and the log.
+
+mod pace;
+mod transfer;
+
+use std::{
+    cmp::Reverse,
+    collections::HashSet,
+    io,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+use tokio::{
+    sync::watch,
+    task::JoinSet,
+    time::{Instant, sleep},
+};
+
+use crate::{
+    check::{self, Open, Target, Trust},
+    ftps,
+    preview::{self, AgencyPreview},
+    scan::File,
+    sftp,
+};
+
+use pace::Reference;
+
+const ATTEMPTS: u8 = 3;
+
+fn backoff(attempt: u8) -> Duration {
+    Duration::from_secs(1 << (attempt - 1))
+}
+
+/// `preview.send` may be narrowed to the files still to go.
+pub struct Destination {
+    pub preview: AgencyPreview,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// For each agency, not shared between them.
+    pub connections: usize,
+    pub ftps: ftps::Options,
+    pub sftp: sftp::Options,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            connections: 4,
+            ftps: ftps::Options::default(),
+            sftp: sftp::Options::default(),
+        }
+    }
+}
+
+/// A file is identified by its index in the scan, never by its name.
+#[derive(Debug)]
+pub enum Event {
+    Connected {
+        agency: &'static str,
+        took: Duration,
+        tls: Option<ftps::TlsVersion>,
+    },
+    /// The first connection can learn a key even if the login then fails.
+    Learned {
+        agency: &'static str,
+        key: sftp::HostKey,
+    },
+    /// No more files will start at this agency. Other agencies carry on.
+    Blocked {
+        agency: &'static str,
+        error: Arc<check::Error>,
+    },
+    File {
+        agency: &'static str,
+        index: usize,
+        attempt: u8,
+        state: State,
+    },
+    /// All workers have finished, including cleanup. A channel that closes
+    /// without this event means the upload thread failed.
+    Finished,
+}
+
+#[derive(Debug)]
+pub enum State {
+    Started,
+    /// Absolute bytes for this attempt, not bytes to add to the last one.
+    Progress {
+        bytes: u64,
+        bps: u64,
+        slow: bool,
+    },
+    Retrying {
+        error: Failure,
+        after: Duration,
+    },
+    Done {
+        outcome: Outcome,
+        took: Duration,
+    },
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Sent {
+        /// Whether the FTPS data connection resumed its TLS session.
+        resumed: Option<bool>,
+        /// A fresh connection confirmed the size after a lost final reply.
+        by_size: bool,
+    },
+    Failed(Failure),
+    /// Like files not started, this file stays pending.
+    Stopped,
+}
+
+/// Only `reason()` and protocol status codes are for the log.
+#[derive(Debug)]
+pub enum Failure {
+    Connection(Arc<check::Error>),
+    Source(io::Error),
+    Changed,
+    Exists,
+    Trickle,
+    Unconfirmed,
+    /// Couldn't establish that the partial file is gone. Don't send again.
+    Cleanup(Option<Arc<check::Error>>),
+}
+
+impl Failure {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Connection(e) => e.reason(),
+            Self::Source(_) => "source",
+            Self::Changed => "changed",
+            Self::Exists => "exists",
+            Self::Trickle => "trickle",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Cleanup(_) => "cleanup",
+        }
+    }
+
+    fn retryable(&self) -> bool {
+        match self {
+            Self::Connection(error) => transient(error),
+            Self::Trickle => true,
+            _ => false,
+        }
+    }
+}
+
+fn transient(error: &check::Error) -> bool {
+    match error {
+        check::Error::Ftps(e) => {
+            use ftps::Error::*;
+            match e {
+                Connect(_) | Network(_) | Timeout | Broken | Stalled | Unavailable(_) => true,
+                Refused(reply) | Transfer(reply) => (400..500).contains(&reply.code),
+                _ => false,
+            }
+        }
+        check::Error::Sftp(e) => {
+            use sftp::Error::*;
+            matches!(e, Connect(_) | Network(_) | Timeout | Broken | Stalled)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stop {
+    AfterCurrent,
+    Now,
+}
+
+type Signal = watch::Receiver<Option<Stop>>;
+
+async fn stopping(signal: &mut Signal, level: Stop) {
+    let _ = signal.wait_for(|s| *s >= Some(level)).await;
+}
+
+/// Read `events` until `Finished`, even after requesting a stop. Dropping
+/// this handle requests an immediate stop; cleanup still runs on the thread.
+pub struct Running {
+    pub events: mpsc::Receiver<Event>,
+    signal: watch::Sender<Option<Stop>>,
+}
+
+impl Running {
+    pub fn stop(&self, how: Stop) {
+        self.signal.send_modify(|s| *s = (*s).max(Some(how)));
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop(Stop::Now);
+    }
+}
+
+type Account = (String, u16, String);
+
+// Keep the reservation until cleanup ends, even if the caller has dropped
+// the handle and is already starting another upload.
+static BUSY: Mutex<Vec<Account>> = Mutex::new(Vec::new());
+
+struct Reservation(Vec<Account>);
+
+impl Reservation {
+    fn take(destinations: &[Destination]) -> io::Result<Self> {
+        let mut busy = BUSY.lock().unwrap();
+        let mut accounts = Vec::new();
+        for destination in destinations {
+            let target = &destination.target;
+            let account = (
+                target.host.to_ascii_lowercase(),
+                target.port,
+                target.username.clone(),
+            );
+            if busy.contains(&account) || accounts.contains(&account) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            accounts.push(account);
+        }
+        busy.extend(accounts.iter().cloned());
+        Ok(Self(accounts))
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap().retain(|a| !self.0.contains(a));
+    }
+}
+
+/// Starts all the destinations together, off the caller's thread. The file
+/// indexes in the previews and in the events refer to the same `files`.
+///
+/// The caller must have exclusive use of the destination folders until
+/// `Finished`, including across processes. FTP has no conditional STOR or
+/// DELE: a SIZE check alone cannot exclude a concurrent writer.
+pub fn start(
+    trust: Arc<Trust>,
+    files: Arc<[File]>,
+    destinations: Vec<Destination>,
+    options: Options,
+) -> io::Result<Running> {
+    if options.connections == 0 || !valid(&files, &destinations) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let reservation = Reservation::take(&destinations)?;
+    let (send, events) = mpsc::channel();
+    let (signal, stop) = watch::channel(None);
+    thread::Builder::new()
+        .name("xspace-upload".into())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async move {
+                let mut agencies = JoinSet::new();
+                for destination in destinations {
+                    let mut todo = destination.preview.send;
+                    if todo.is_empty() {
+                        continue;
+                    }
+                    // Pop from the end, largest first, then by name.
+                    todo.sort_by_key(|&i| (files[i].size, Reverse(&files[i].name)));
+                    let job = Arc::new(Job {
+                        trust: trust.clone(),
+                        files: files.clone(),
+                        agency: destination.preview.agency,
+                        target: destination.target,
+                        options,
+                        send: send.clone(),
+                        queue: Mutex::new(Queue {
+                            todo,
+                            reference: Reference::default(),
+                        }),
+                    });
+                    agencies.spawn(job.run(stop.clone()));
+                }
+                let mut ok = true;
+                while let Some(result) = agencies.join_next().await {
+                    ok &= matches!(result, Ok(true));
+                }
+                drop(reservation);
+                if ok {
+                    let _ = send.send(Event::Finished);
+                }
+            });
+        })?;
+    Ok(Running { events, signal })
+}
+
+/// A stale or mismatched plan must not turn into two writers (or a delete)
+/// for one remote name. Recheck before opening any connections.
+fn valid(files: &[File], destinations: &[Destination]) -> bool {
+    let mut agencies = HashSet::new();
+    destinations.iter().all(|d| {
+        let agency = d.preview.agency;
+        let mut names = HashSet::new();
+        agencies.insert(agency.id)
+            && agency.protocol == d.target.protocol
+            && d.preview.send.iter().all(|&i| {
+                let Some(file) = files.get(i) else {
+                    return false;
+                };
+                let Some(name) = file.name.as_deref() else {
+                    return false;
+                };
+                file.path.file_name().and_then(|n| n.to_str()) == Some(name)
+                    && preview::check(file, &agency.rules).is_ok()
+                    && names.insert(name.to_lowercase())
+            })
+    })
+}
+
+struct Queue {
+    todo: Vec<usize>,
+    reference: Reference,
+}
+
+struct Job {
+    trust: Arc<Trust>,
+    files: Arc<[File]>,
+    agency: &'static crate::agency::Agency,
+    target: Target,
+    options: Options,
+    send: mpsc::Sender<Event>,
+    queue: Mutex<Queue>,
+}
+
+impl Job {
+    fn emit(&self, event: Event) {
+        let _ = self.send.send(event);
+    }
+
+    /// Try the account once before fanning out. A wrong password shouldn't
+    /// be tried by every worker, let alone once for every file.
+    async fn run(self: Arc<Self>, mut stop: Signal) -> bool {
+        let first = tokio::select! {
+            biased;
+            () = stopping(&mut stop, Stop::AfterCurrent) => return true,
+            result = self.reconnect() => match result {
+                Ok(open) => open,
+                Err(error) => {
+                    self.block(Arc::new(error));
+                    return true;
+                },
+            },
+        };
+        let count = self
+            .options
+            .connections
+            .min(self.queue.lock().unwrap().todo.len());
+        let mut workers = JoinSet::new();
+        workers.spawn(self.clone().work(Some(first), stop.clone()));
+        for _ in 1..count {
+            workers.spawn(self.clone().work(None, stop.clone()));
+        }
+        let mut ok = true;
+        let mut last = None;
+        while let Some(result) = workers.join_next().await {
+            match result {
+                Ok(Some(error)) => last = Some(error),
+                Ok(None) => (),
+                Err(_) => ok = false,
+            }
+        }
+        if let Some(error) = last
+            && stop.borrow().is_none()
+        {
+            self.block(error);
+        }
+        ok
+    }
+
+    /// The initial login and cleanup have their own retry budget. During a
+    /// file attempt a failed login counts against that file's budget instead.
+    async fn reconnect(&self) -> Result<Open, check::Error> {
+        let mut attempt = 1;
+        loop {
+            match self.connect().await {
+                Ok(open) => return Ok(open),
+                Err(error) if attempt < ATTEMPTS && transient(&error) => {
+                    sleep(backoff(attempt)).await;
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn connection_error(&self, error: check::Error) -> Arc<check::Error> {
+        let error = Arc::new(error);
+        if !transient(&error) {
+            self.block(error.clone());
+        }
+        error
+    }
+
+    fn block(&self, error: Arc<check::Error>) {
+        let mut queue = self.queue.lock().unwrap();
+        if !queue.todo.is_empty() {
+            queue.todo.clear();
+            self.emit(Event::Blocked {
+                agency: self.agency.id,
+                error,
+            });
+        }
+    }
+
+    async fn work(
+        self: Arc<Self>,
+        mut open: Option<Open>,
+        mut stop: Signal,
+    ) -> Option<Arc<check::Error>> {
+        // Some servers accept fewer sessions than requested. Don't take a
+        // file until this slot has a connection: the first can do it instead.
+        if open.is_none() {
+            open = tokio::select! {
+                biased;
+                () = stopping(&mut stop, Stop::AfterCurrent) => return None,
+                result = self.connect() => match result {
+                    Ok(client) => Some(client),
+                    Err(e) => return Some(self.connection_error(e)),
+                },
+            };
+        }
+        while stop.borrow().is_none() {
+            let Some(index) = self.queue.lock().unwrap().todo.pop() else {
+                break;
+            };
+            let mut item = Item {
+                job: &self,
+                index,
+                attempt: 1,
+            };
+            let started = Instant::now();
+            let outcome = item.send(&mut open, &mut stop).await;
+            let retire = match &outcome {
+                Outcome::Failed(Failure::Connection(e) | Failure::Cleanup(Some(e)))
+                    if open.is_none() && transient(e) =>
+                {
+                    Some(e.clone())
+                }
+                _ => None,
+            };
+            item.report(State::Done {
+                outcome,
+                took: started.elapsed(),
+            });
+            if retire.is_some() {
+                return retire;
+            }
+        }
+        if let Some(open) = open {
+            tokio::select! {
+                () = stopping(&mut stop, Stop::Now) => (),
+                () = open.quit() => (),
+            }
+        }
+        None
+    }
+}
+
+struct Item<'a> {
+    job: &'a Job,
+    index: usize,
+    attempt: u8,
+}
+
+impl Item<'_> {
+    fn report(&self, state: State) {
+        self.job.emit(Event::File {
+            agency: self.job.agency.id,
+            index: self.index,
+            attempt: self.attempt,
+            state,
+        });
+    }
+
+    async fn send(&mut self, open: &mut Option<Open>, stop: &mut Signal) -> Outcome {
+        loop {
+            self.report(State::Started);
+            let outcome = self.transfer(open, stop).await;
+            let Outcome::Failed(error) = outcome else {
+                return outcome;
+            };
+            if self.attempt == ATTEMPTS || !error.retryable() {
+                return Outcome::Failed(error);
+            }
+            if stop.borrow().is_some() {
+                return Outcome::Stopped;
+            }
+            let after = backoff(self.attempt);
+            self.report(State::Retrying { error, after });
+            tokio::select! {
+                biased;
+                () = stopping(stop, Stop::AfterCurrent) => return Outcome::Stopped,
+                () = sleep(after) => self.attempt += 1,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -32,11 +32,53 @@ pub struct File {
     /// Its extension in lowercase with the dot, or "" without one.
     pub ext: String,
     pub size: u64,
+    /// Checked against the open handle before sending, not stored across scans.
+    pub identity: Option<Identity>,
     pub kind: Option<Kind>,
     /// The size read from an image's header.
     pub image: Option<ImageInfo>,
     /// The source it came from, as an index into the sources.
     pub source: usize,
+}
+
+/// The same path and length needn't mean the same file: even an ancestor
+/// directory may have been replaced since the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    volume: u64,
+    number: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(unix)]
+pub(crate) fn identity(meta: &fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    Identity {
+        volume: meta.dev(),
+        number: meta.ino(),
+        modified: meta.modified().ok(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn identity(
+    file: &impl std::os::windows::io::AsRawHandle,
+    meta: &fs::Metadata,
+) -> Option<Identity> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The file index isn't available on stable MetadataExt. The borrowed
+    // handle stays open for the call, and info is a writable output buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    Some(Identity {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        number: u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
+        modified: meta.modified().ok(),
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -88,12 +130,12 @@ pub fn scan(sources: &[Source]) -> Scan {
             source: index,
         };
         let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
-        match fs::metadata(&path) {
+        match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 found.report.problem = Some(SourceProblem::NotFound)
             }
             Err(e) => found.report.problem = Some(SourceProblem::Unreadable(e.to_string())),
-            Ok(meta) if meta.is_file() => found.add(path, meta.len()),
+            Ok(meta) if meta.is_file() => found.add(path, &meta),
             Ok(meta) if meta.is_dir() => {
                 if let Err(e) = found.walk(&path, source.subfolders) {
                     found.report.problem = Some(SourceProblem::Unreadable(e.to_string()));
@@ -115,10 +157,17 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
-    fn add(&mut self, path: PathBuf, size: u64) {
+    fn add(&mut self, path: PathBuf, meta: &fs::Metadata) {
         if !self.seen.insert(path.clone()) {
             return;
         }
+        let size = meta.len();
+        #[cfg(unix)]
+        let identity = Some(identity(meta));
+        #[cfg(windows)]
+        let identity = fs::File::open(&path)
+            .ok()
+            .and_then(|file| identity(&file, meta));
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -139,6 +188,7 @@ impl Found<'_> {
             name,
             ext,
             size,
+            identity,
             kind,
             image,
             source: self.source,
@@ -164,7 +214,7 @@ impl Found<'_> {
                 }
             } else if kind.is_file() {
                 match entry.metadata() {
-                    Ok(meta) => self.add(entry.path(), meta.len()),
+                    Ok(meta) => self.add(entry.path(), &meta),
                     Err(_) => self.report.unreadable += 1,
                 }
             }
@@ -339,6 +389,14 @@ pub(crate) mod tests {
         let s = scan(&[folder(&t.0, true)]);
         assert_eq!(names(&s), ["real.mp4"]);
         assert_eq!(s.sources[0].left_out_folders, 0);
+        for link in ["link.jpg", "linked-folder"] {
+            let direct = scan(&[folder(&t.0.join(link), true)]);
+            assert!(direct.files.is_empty());
+            assert_eq!(
+                direct.sources[0].problem,
+                Some(SourceProblem::NotFileOrFolder)
+            );
+        }
     }
 
     #[cfg(unix)]

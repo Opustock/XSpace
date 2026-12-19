@@ -215,6 +215,7 @@ mod tests {
             kind: Kind::of(&ext),
             ext,
             size,
+            identity: None,
             image: None,
             source: 0,
         }
