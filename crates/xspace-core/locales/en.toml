@@ -59,6 +59,7 @@
 "settings.saved_language" = "Language set to {lang}."
 "settings.bad_value" = "There's no language {value}. Choose auto, en or id."
 "settings.unknown_key" = "There's no setting {key}. For now only language can be changed."
+"settings.unreadable" = "The settings file can't be read, so saving would lose what's in it ({error}). Fix it or move it away first."
 "settings.save_failed" = "The settings couldn't be saved: {error}"
 "settings.no_folder" = "This system has no folder for XSpace's settings, so they can't be saved."
 "settings.override" = "This run uses --lang {lang}. The saved setting applies from the next run."

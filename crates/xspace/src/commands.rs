@@ -398,19 +398,19 @@ fn set_language(ctx: &mut Ctx, value: &str) -> (Output, bool) {
             false,
         );
     };
-    let mut updated = ctx.config.clone();
-    updated.language = setting;
-    if let Err(e) = config::save(&dir, &updated) {
-        return (
-            vec![out(
-                Tone::Fail,
+    let failed = |text: String| (vec![out(Tone::Fail, text)], false);
+    match config::update(&dir, |c| c.language = setting) {
+        Ok(written) => ctx.config = written,
+        Err(config::UpdateError::Unreadable(reason)) => {
+            return failed(ctx.msgs.fmt("settings.unreadable", &[("error", &reason)]));
+        }
+        Err(config::UpdateError::Write(e)) => {
+            return failed(
                 ctx.msgs
                     .fmt("settings.save_failed", &[("error", &e.to_string())]),
-            )],
-            false,
-        );
+            );
+        }
     }
-    ctx.config = updated;
     ctx.config_status = LoadStatus::Loaded;
     ctx.refresh_language();
     let name = ctx.lang_name(Lang::resolve(setting, ctx.locale.as_deref()));

@@ -86,6 +86,17 @@ fn the_language_setting_is_saved() {
 }
 
 #[test]
+fn a_settings_file_that_cant_be_read_isnt_overwritten() {
+    let t = TempDir::new();
+    let broken = "[accounts.dreamstime]\nusername = 12345\n";
+    fs::write(t.0.join("config.toml"), broken).unwrap();
+    let o = xspace(&t.0, &["settings", "language", "id"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("can't be read"), "{}", stdout(&o));
+    assert_eq!(fs::read_to_string(t.0.join("config.toml")).unwrap(), broken);
+}
+
+#[test]
 fn an_unknown_language_is_refused() {
     let t = TempDir::new();
     let o = xspace(&t.0, &["settings", "language", "fr"]);

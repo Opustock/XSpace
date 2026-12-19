@@ -59,6 +59,7 @@
 "settings.saved_language" = "Bahasa diganti ke {lang}."
 "settings.bad_value" = "Tidak ada bahasa {value}. Pilih auto, en atau id."
 "settings.unknown_key" = "Tidak ada pengaturan {key}. Untuk sekarang hanya language yang bisa diubah."
+"settings.unreadable" = "Berkas pengaturan tidak bisa dibaca, jadi menyimpan akan menghapus isinya ({error}). Perbaiki atau pindahkan dulu berkas itu."
 "settings.save_failed" = "Pengaturan tidak bisa disimpan: {error}"
 "settings.no_folder" = "Sistem ini tidak punya folder untuk pengaturan XSpace, jadi pengaturan tidak bisa disimpan."
 "settings.override" = "Kali ini XSpace memakai --lang {lang}. Pengaturan yang disimpan berlaku mulai berikutnya."
