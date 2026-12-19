@@ -1,0 +1,142 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! `xspace`: the shell when run in a terminal, or one command for scripts.
+
+mod commands;
+mod context;
+mod output;
+mod shell;
+
+use std::{io::IsTerminal, panic::PanicHookInfo, process::ExitCode, time::Instant};
+
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use xspace_core::{VERSION, config::LanguageSetting, log, paths};
+
+use crate::context::Ctx;
+
+#[derive(Parser)]
+#[command(
+    name = "xspace",
+    version,
+    long_version = commands::LONG_VERSION,
+    about = "A terminal workspace for microstock contributors",
+    disable_help_subcommand = true
+)]
+struct Cli {
+    /// Language for this run: auto, en or id. The saved setting stays as it is.
+    #[arg(long, global = true, value_name = "LANG", value_parser = parse_lang)]
+    lang: Option<LanguageSetting>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show the version, copyright and license
+    About,
+    /// Check that XSpace can run here
+    Doctor,
+    /// Show the settings, or change one: xspace settings language auto|en|id
+    Settings { args: Vec<String> },
+}
+
+fn parse_lang(value: &str) -> Result<LanguageSetting, String> {
+    LanguageSetting::parse(value).ok_or_else(|| "choose auto, en or id".to_string())
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let started = Instant::now();
+    let mut ctx = Ctx::load(cli.lang);
+    install_panic_hook(&ctx);
+    let name = match &cli.command {
+        None => "shell",
+        Some(Command::About) => "about",
+        Some(Command::Doctor) => "doctor",
+        Some(Command::Settings { .. }) => "settings",
+    };
+    ctx.log.event(
+        "run",
+        &[
+            ("cmd", json!(name)),
+            ("version", json!(VERSION)),
+            ("os", json!(std::env::consts::OS)),
+            ("arch", json!(std::env::consts::ARCH)),
+            ("lang", json!(ctx.lang().code())),
+        ],
+    );
+    let stdout_is_terminal = std::io::stdout().is_terminal();
+    let color = output::color_enabled(stdout_is_terminal);
+    let rc: u8 = match cli.command {
+        Some(Command::About) => {
+            output::print(&commands::about(&ctx), color);
+            0
+        }
+        Some(Command::Doctor) => {
+            let (out, problems) = commands::doctor(&ctx, stdout_is_terminal);
+            output::print(&out, color);
+            u8::from(problems > 0)
+        }
+        Some(Command::Settings { args }) => {
+            let (out, ok) = commands::settings(&mut ctx, &args);
+            output::print(&out, color);
+            u8::from(!ok)
+        }
+        None if stdout_is_terminal && std::io::stdin().is_terminal() => {
+            match shell::run(&mut ctx) {
+                Ok(()) => 0,
+                Err(err) => {
+                    eprintln!("xspace: {err}");
+                    1
+                }
+            }
+        }
+        None => {
+            output::print(&commands::needs_terminal(&ctx), color);
+            2
+        }
+    };
+    ctx.log.event(
+        "end",
+        &[
+            ("rc", json!(rc)),
+            ("dur_ms", json!(started.elapsed().as_millis() as u64)),
+        ],
+    );
+    ExitCode::from(rc)
+}
+
+/// On a crash: give the terminal back, save a report, then print the panic as usual.
+fn install_panic_hook(ctx: &Ctx) {
+    let dir = ctx.dir.clone();
+    let session = ctx.log.session().to_string();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        shell::restore();
+        if let Some(dir) = &dir {
+            let location = info.location().map(ToString::to_string).unwrap_or_default();
+            if let Some(path) =
+                log::save_crash_report(dir, &session, &panic_message(info), &location)
+            {
+                eprintln!(
+                    "XSpace stopped unexpectedly. A report was saved to {}",
+                    paths::display(&path)
+                );
+            }
+        }
+        previous(info);
+    }));
+}
+
+fn panic_message(info: &PanicHookInfo) -> String {
+    let payload = info.payload();
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
+}

@@ -1,0 +1,65 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# Indonesian messages. Every key here must also be in en.toml, with the same {placeholders}.
+
+"app.tagline" = "Ruang kerja terminal untuk kontributor microstock"
+
+"shell.welcome" = "Ketik / untuk melihat apa saja yang bisa dilakukan XSpace."
+"shell.hint" = "/ untuk perintah · Tab untuk melengkapi · Ctrl+C untuk keluar"
+"shell.exit_again" = "Tekan Ctrl+C sekali lagi untuk keluar"
+"shell.not_command" = "Perintah diawali /. Ketik /help untuk melihat daftarnya."
+"shell.unknown" = "Tidak ada perintah /{name}. Ketik /help untuk melihat daftarnya."
+"shell.needs_terminal" = "Shell interaktif butuh terminal. Jalankan salah satu perintah ini:"
+
+"cmd.help" = "Perintah dan tombol"
+"cmd.about" = "Versi, hak cipta dan lisensi"
+"cmd.doctor" = "Cek apakah XSpace bisa jalan di sini"
+"cmd.settings" = "Lihat atau ubah pengaturan"
+"cmd.exit" = "Keluar dari XSpace"
+
+"help.title" = "Perintah"
+"help.keys" = "Enter menjalankan perintah, Tab melengkapinya, ↑ dan ↓ memilih dari daftar, Esc mengosongkan, Ctrl+C keluar."
+"help.cli" = "Dari shell: xspace about, xspace doctor, xspace settings."
+
+"about.title" = "XSpace {version}"
+"about.warranty" = "XSpace diberikan TANPA JAMINAN APA PUN, sejauh diizinkan hukum."
+"about.license" = "XSpace adalah perangkat lunak bebas berlisensi GNU GPL v3.0 saja, dengan syarat tambahan: kamu boleh membagikan dan mengubahnya dengan syarat-syarat itu."
+"about.license_link" = "Lisensi: {url}"
+"about.notice_link" = "Syarat tambahan: {url}"
+"about.trademark" = "Nama dan logo XSpace tidak termasuk dalam lisensi: {url}"
+
+"doctor.title" = "XSpace {version} di {os} ({arch})"
+"doctor.dir_ok" = "Folder pengaturan: {path}"
+"doctor.dir_fail" = "Tidak bisa menulis ke folder pengaturan {path}: {error}"
+"doctor.dir_none" = "Sistem ini tidak punya folder untuk pengaturan XSpace."
+"doctor.config_ok" = "Berkas pengaturan: {path}"
+"doctor.config_missing" = "Belum ada berkas pengaturan, jadi nilai bawaan yang dipakai."
+"doctor.config_bad" = "Berkas pengaturan tidak bisa dibaca, jadi nilai bawaan yang dipakai: {error}"
+"doctor.language" = "Bahasa: {lang} (pengaturan {setting}, sistem {locale})"
+"doctor.terminal" = "Terminal: {term}, {size}, warna {colors}"
+"doctor.not_terminal" = "Keluaran tidak menuju terminal; shell interaktif butuh terminal."
+"doctor.store_ok" = "{store}: siap menyimpan password agency"
+"doctor.store_fail" = "{store} tidak tersedia, jadi password agency belum bisa disimpan: {error}"
+"doctor.log_ok" = "Folder log: {path}"
+"doctor.log_fail" = "Tidak bisa menulis ke folder log {path}: {error}"
+"doctor.all_ok" = "Semua yang dibutuhkan XSpace sudah siap."
+"doctor.problems" = "Masalah yang ditemukan: {count}"
+"doctor.unknown" = "tidak diketahui"
+"doctor.on" = "nyala"
+"doctor.off" = "mati"
+
+"settings.title" = "Pengaturan"
+"settings.language" = "language = {value}: {meaning}"
+"settings.lang_auto" = "ikut sistem, sekarang {lang}"
+"settings.usage" = "Ubah dengan /settings language auto, en atau id."
+"settings.saved_language" = "Bahasa diganti ke {lang}."
+"settings.bad_value" = "Tidak ada bahasa {value}. Pilih auto, en atau id."
+"settings.unknown_key" = "Tidak ada pengaturan {key}. Untuk sekarang hanya language yang bisa diubah."
+"settings.save_failed" = "Pengaturan tidak bisa disimpan: {error}"
+"settings.no_folder" = "Sistem ini tidak punya folder untuk pengaturan XSpace, jadi pengaturan tidak bisa disimpan."
+"settings.override" = "Kali ini XSpace memakai --lang {lang}. Pengaturan yang disimpan berlaku mulai berikutnya."
+
+"lang.en" = "Inggris"
+"lang.id" = "Indonesia"

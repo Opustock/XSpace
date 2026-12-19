@@ -1,0 +1,20 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+authors = ["Debi Kurnia <debi@elysiumx.org>"]
+repository = "https://github.com/Opustock/XSpace"
+publish = false
+
+[profile.release]
+strip = true
+lto = "thin"

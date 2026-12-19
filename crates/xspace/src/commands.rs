@@ -1,0 +1,434 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! The commands, shared by the shell (`/doctor`) and the command line
+//! (`xspace doctor`).
+
+use std::{fs, io, path::Path};
+
+use serde_json::json;
+use xspace_core::{
+    COPYRIGHT, LICENSE_URL, NOTICE_URL, TRADEMARKS_URL, VERSION,
+    config::{self, LanguageSetting, LoadStatus},
+    credentials::{self, StoreState},
+    i18n::Lang,
+    paths,
+};
+
+use crate::{
+    context::Ctx,
+    output::{Output, Tone, out},
+};
+
+/// The shell's commands with the key of their description, in the order `/help` lists them.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("/help", "cmd.help"),
+    ("/about", "cmd.about"),
+    ("/doctor", "cmd.doctor"),
+    ("/settings", "cmd.settings"),
+    ("/exit", "cmd.exit"),
+];
+
+/// `xspace --version`: the Appropriate Legal Notices the GPL asks an interactive program to show.
+pub const LONG_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    "\nCopyright © 2026 Debi Kurnia",
+    "\nLicense GPL-3.0-only, with additional terms: https://github.com/Opustock/XSpace/blob/main/NOTICE.md",
+    "\nThis is free software: you are free to change and redistribute it under those terms.",
+    "\nThere is NO WARRANTY, to the extent permitted by law."
+);
+
+pub enum Outcome {
+    Show(Output),
+    Exit,
+}
+
+/// Runs a line typed in the shell.
+pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
+    let line = line.trim();
+    if line.is_empty() {
+        return Outcome::Show(Vec::new());
+    }
+    let Some(rest) = line.strip_prefix('/') else {
+        return Outcome::Show(vec![out(Tone::Warn, ctx.msgs.get("shell.not_command"))]);
+    };
+    let mut parts = rest.split_whitespace();
+    let name = parts.next().unwrap_or("").to_ascii_lowercase();
+    let args: Vec<String> = parts.map(str::to_string).collect();
+    let known = COMMANDS.iter().any(|(n, _)| n[1..] == name) || name == "quit" || name.is_empty();
+    // Only a known command's name is logged: anything else typed could be a path or a name.
+    ctx.log.event(
+        "cmd",
+        &[("cmd", json!(if known { name.as_str() } else { "unknown" }))],
+    );
+    match name.as_str() {
+        "" | "help" => Outcome::Show(help(ctx)),
+        "about" => Outcome::Show(about(ctx)),
+        "doctor" => Outcome::Show(doctor(ctx, true).0),
+        "settings" => Outcome::Show(settings(ctx, &args).0),
+        "exit" | "quit" => Outcome::Exit,
+        _ => Outcome::Show(vec![out(
+            Tone::Warn,
+            ctx.msgs.fmt("shell.unknown", &[("name", &name)]),
+        )]),
+    }
+}
+
+pub fn help(ctx: &Ctx) -> Output {
+    let m = &ctx.msgs;
+    let mut o = vec![out(Tone::Title, m.get("help.title"))];
+    for (name, key) in COMMANDS {
+        o.push(out(Tone::Plain, format!("  {name:<10} {}", m.get(key))));
+    }
+    o.push(out(Tone::Dim, m.get("help.keys")));
+    o.push(out(Tone::Dim, m.get("help.cli")));
+    o
+}
+
+pub fn about(ctx: &Ctx) -> Output {
+    let m = &ctx.msgs;
+    vec![
+        out(Tone::Title, m.fmt("about.title", &[("version", VERSION)])),
+        out(Tone::Plain, COPYRIGHT),
+        out(Tone::Plain, m.get("about.warranty")),
+        out(Tone::Plain, m.get("about.license")),
+        out(
+            Tone::Dim,
+            m.fmt("about.license_link", &[("url", LICENSE_URL)]),
+        ),
+        out(
+            Tone::Dim,
+            m.fmt("about.notice_link", &[("url", NOTICE_URL)]),
+        ),
+        out(
+            Tone::Dim,
+            m.fmt("about.trademark", &[("url", TRADEMARKS_URL)]),
+        ),
+    ]
+}
+
+/// What the command line prints when `xspace` runs without a terminal.
+pub fn needs_terminal(ctx: &Ctx) -> Output {
+    vec![
+        out(Tone::Warn, ctx.msgs.get("shell.needs_terminal")),
+        out(Tone::Plain, "  xspace about"),
+        out(Tone::Plain, "  xspace doctor"),
+        out(Tone::Plain, "  xspace settings"),
+    ]
+}
+
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
+/// Writes and removes an empty file, which proves a folder can be written.
+fn probe_write(dir: &Path) -> io::Result<()> {
+    paths::ensure_private_dir(dir)?;
+    let probe = dir.join(".xspace-write-check");
+    paths::write_private(&probe, b"")?;
+    fs::remove_file(probe)
+}
+
+fn terminal_name() -> String {
+    for var in ["TERM_PROGRAM", "TERM"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+        {
+            return v;
+        }
+    }
+    if std::env::var_os("WT_SESSION").is_some() {
+        return "Windows Terminal".into();
+    }
+    String::new()
+}
+
+/// Checks that XSpace can run here. Returns what it found and how many problems.
+pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
+    let m = &ctx.msgs;
+    let unknown = m.get("doctor.unknown");
+    let mut o = vec![out(
+        Tone::Title,
+        m.fmt(
+            "doctor.title",
+            &[
+                ("version", VERSION),
+                ("os", os_name()),
+                ("arch", std::env::consts::ARCH),
+            ],
+        ),
+    )];
+    let mut problems = 0;
+
+    match &ctx.dir {
+        None => {
+            problems += 1;
+            o.push(out(Tone::Fail, m.get("doctor.dir_none")));
+        }
+        Some(dir) => {
+            let shown = paths::display(dir);
+            match probe_write(dir) {
+                Ok(()) => o.push(out(Tone::Ok, m.fmt("doctor.dir_ok", &[("path", &shown)]))),
+                Err(e) => {
+                    problems += 1;
+                    o.push(out(
+                        Tone::Fail,
+                        m.fmt(
+                            "doctor.dir_fail",
+                            &[("path", &shown), ("error", &e.to_string())],
+                        ),
+                    ));
+                }
+            }
+            match &ctx.config_status {
+                LoadStatus::Loaded => o.push(out(
+                    Tone::Ok,
+                    m.fmt(
+                        "doctor.config_ok",
+                        &[("path", &paths::display(&paths::config_file(dir)))],
+                    ),
+                )),
+                LoadStatus::Missing => o.push(out(Tone::Ok, m.get("doctor.config_missing"))),
+                LoadStatus::Unreadable(error) => {
+                    problems += 1;
+                    o.push(out(
+                        Tone::Warn,
+                        m.fmt("doctor.config_bad", &[("error", error)]),
+                    ));
+                }
+            }
+            let logs = paths::logs_dir(dir);
+            let shown = paths::display(&logs);
+            match probe_write(&logs) {
+                Ok(()) => o.push(out(Tone::Ok, m.fmt("doctor.log_ok", &[("path", &shown)]))),
+                Err(e) => {
+                    problems += 1;
+                    o.push(out(
+                        Tone::Fail,
+                        m.fmt(
+                            "doctor.log_fail",
+                            &[("path", &shown), ("error", &e.to_string())],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    o.push(out(
+        Tone::Ok,
+        m.fmt(
+            "doctor.language",
+            &[
+                ("lang", &ctx.lang_name(ctx.lang())),
+                ("setting", ctx.setting().as_str()),
+                ("locale", ctx.locale.as_deref().unwrap_or(unknown)),
+            ],
+        ),
+    ));
+
+    if is_terminal {
+        let size = ratatui::crossterm::terminal::size()
+            .map(|(cols, rows)| format!("{cols}×{rows}"))
+            .unwrap_or_else(|_| unknown.to_string());
+        let term = terminal_name();
+        let colors = if crate::output::color_enabled(true) {
+            m.get("doctor.on")
+        } else {
+            m.get("doctor.off")
+        };
+        o.push(out(
+            Tone::Ok,
+            m.fmt(
+                "doctor.terminal",
+                &[
+                    ("term", if term.is_empty() { unknown } else { &term }),
+                    ("size", &size),
+                    ("colors", colors),
+                ],
+            ),
+        ));
+    } else {
+        o.push(out(Tone::Dim, m.get("doctor.not_terminal")));
+    }
+
+    let store = credentials::store_name();
+    match credentials::probe() {
+        StoreState::Available => {
+            o.push(out(Tone::Ok, m.fmt("doctor.store_ok", &[("store", store)])))
+        }
+        StoreState::Unavailable(error) => {
+            problems += 1;
+            o.push(out(
+                Tone::Warn,
+                m.fmt("doctor.store_fail", &[("store", store), ("error", &error)]),
+            ));
+        }
+    }
+
+    if problems == 0 {
+        o.push(out(Tone::Plain, m.get("doctor.all_ok")));
+    } else {
+        o.push(out(
+            Tone::Plain,
+            m.fmt("doctor.problems", &[("count", &problems.to_string())]),
+        ));
+    }
+    (o, problems)
+}
+
+/// `/settings`, `/settings language id`. Returns what to show and whether it went as asked.
+pub fn settings(ctx: &mut Ctx, args: &[String]) -> (Output, bool) {
+    match args {
+        [] => (show_settings(ctx), true),
+        [key] if key.eq_ignore_ascii_case("language") => (show_settings(ctx), true),
+        [key, value] if key.eq_ignore_ascii_case("language") => set_language(ctx, value),
+        [key, ..] if !key.eq_ignore_ascii_case("language") => (
+            vec![out(
+                Tone::Warn,
+                ctx.msgs.fmt("settings.unknown_key", &[("key", key)]),
+            )],
+            false,
+        ),
+        _ => (vec![out(Tone::Warn, ctx.msgs.get("settings.usage"))], false),
+    }
+}
+
+fn show_settings(ctx: &Ctx) -> Output {
+    let m = &ctx.msgs;
+    let saved = ctx.config.language;
+    let meaning = match saved {
+        LanguageSetting::Auto => {
+            let lang = Lang::resolve(LanguageSetting::Auto, ctx.locale.as_deref());
+            m.fmt("settings.lang_auto", &[("lang", &ctx.lang_name(lang))])
+        }
+        LanguageSetting::En => ctx.lang_name(Lang::En),
+        LanguageSetting::Id => ctx.lang_name(Lang::Id),
+    };
+    let mut o = vec![
+        out(Tone::Title, m.get("settings.title")),
+        out(
+            Tone::Plain,
+            m.fmt(
+                "settings.language",
+                &[("value", saved.as_str()), ("meaning", &meaning)],
+            ),
+        ),
+        out(Tone::Dim, m.get("settings.usage")),
+    ];
+    if let Some(lang) = ctx.lang_override {
+        o.push(out(
+            Tone::Dim,
+            m.fmt("settings.override", &[("lang", lang.as_str())]),
+        ));
+    }
+    o
+}
+
+fn set_language(ctx: &mut Ctx, value: &str) -> (Output, bool) {
+    let Some(setting) = LanguageSetting::parse(value) else {
+        return (
+            vec![out(
+                Tone::Warn,
+                ctx.msgs.fmt("settings.bad_value", &[("value", value)]),
+            )],
+            false,
+        );
+    };
+    let Some(dir) = ctx.dir.clone() else {
+        return (
+            vec![out(Tone::Fail, ctx.msgs.get("settings.no_folder"))],
+            false,
+        );
+    };
+    let mut updated = ctx.config.clone();
+    updated.language = setting;
+    if let Err(e) = config::save(&dir, &updated) {
+        return (
+            vec![out(
+                Tone::Fail,
+                ctx.msgs
+                    .fmt("settings.save_failed", &[("error", &e.to_string())]),
+            )],
+            false,
+        );
+    }
+    ctx.config = updated;
+    ctx.config_status = LoadStatus::Loaded;
+    ctx.refresh_language();
+    let name = ctx.lang_name(Lang::resolve(setting, ctx.locale.as_deref()));
+    let mut o = vec![out(
+        Tone::Ok,
+        ctx.msgs.fmt("settings.saved_language", &[("lang", &name)]),
+    )];
+    if let Some(lang) = ctx.lang_override {
+        o.push(out(
+            Tone::Dim,
+            ctx.msgs
+                .fmt("settings.override", &[("lang", lang.as_str())]),
+        ));
+    }
+    (o, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> Ctx {
+        Ctx::new(None, Some("en_US.UTF-8".into()), None)
+    }
+
+    fn text(o: &Output) -> String {
+        o.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_version_carries_the_legal_notices() {
+        assert!(LONG_VERSION.contains(COPYRIGHT));
+        assert!(LONG_VERSION.contains("NO WARRANTY"));
+        assert!(LONG_VERSION.contains(NOTICE_URL));
+    }
+
+    #[test]
+    fn about_keeps_the_copyright_line_in_every_language() {
+        for locale in ["en_US", "id_ID"] {
+            let c = Ctx::new(None, Some(locale.into()), None);
+            assert!(text(&about(&c)).contains(COPYRIGHT), "{locale}");
+        }
+    }
+
+    #[test]
+    fn lines_that_arent_commands_get_a_hint() {
+        let mut c = ctx();
+        let Outcome::Show(o) = run_line(&mut c, "hello") else {
+            panic!("expected output")
+        };
+        assert!(text(&o).contains("/help"));
+        let Outcome::Show(o) = run_line(&mut c, "/nope") else {
+            panic!("expected output")
+        };
+        assert!(text(&o).contains("/nope"));
+        assert!(matches!(run_line(&mut c, "/exit"), Outcome::Exit));
+        assert!(matches!(run_line(&mut c, "/QUIT"), Outcome::Exit));
+    }
+
+    #[test]
+    fn settings_without_a_folder_say_so() {
+        let mut c = ctx();
+        let (o, ok) = settings(&mut c, &["language".into(), "id".into()]);
+        assert!(!ok);
+        assert_eq!(o[0].tone, Tone::Fail);
+        let (o, ok) = settings(&mut c, &["language".into(), "fr".into()]);
+        assert!(!ok);
+        assert!(text(&o).contains("fr"));
+        let (_, ok) = settings(&mut c, &["theme".into(), "dark".into()]);
+        assert!(!ok);
+    }
+}

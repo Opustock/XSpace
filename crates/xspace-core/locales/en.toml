@@ -1,0 +1,65 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# English messages. Every key here must also be in id.toml, with the same {placeholders}.
+
+"app.tagline" = "A terminal workspace for microstock contributors"
+
+"shell.welcome" = "Type / to see what XSpace can do."
+"shell.hint" = "/ for commands · Tab to complete · Ctrl+C to exit"
+"shell.exit_again" = "Press Ctrl+C again to exit"
+"shell.not_command" = "Commands start with /. Type /help to see them."
+"shell.unknown" = "There's no /{name} command. Type /help to see them."
+"shell.needs_terminal" = "The interactive shell needs a terminal. Run a command instead:"
+
+"cmd.help" = "Commands and keys"
+"cmd.about" = "Version, copyright and license"
+"cmd.doctor" = "Check that XSpace can run here"
+"cmd.settings" = "Show or change settings"
+"cmd.exit" = "Leave XSpace"
+
+"help.title" = "Commands"
+"help.keys" = "Enter runs a command, Tab completes it, ↑ and ↓ pick from the list, Esc clears, Ctrl+C exits."
+"help.cli" = "From your shell: xspace about, xspace doctor, xspace settings."
+
+"about.title" = "XSpace {version}"
+"about.warranty" = "XSpace comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law."
+"about.license" = "It is free software under the GNU GPL v3.0 only, with additional terms: you may share and change it under those conditions."
+"about.license_link" = "License: {url}"
+"about.notice_link" = "Additional terms: {url}"
+"about.trademark" = "The XSpace name and logo aren't covered by the license: {url}"
+
+"doctor.title" = "XSpace {version} on {os} ({arch})"
+"doctor.dir_ok" = "Settings folder: {path}"
+"doctor.dir_fail" = "Can't write to the settings folder {path}: {error}"
+"doctor.dir_none" = "This system has no folder for XSpace's settings."
+"doctor.config_ok" = "Settings file: {path}"
+"doctor.config_missing" = "No settings file yet, so the defaults are in use."
+"doctor.config_bad" = "The settings file can't be read, so the defaults are in use: {error}"
+"doctor.language" = "Language: {lang} (setting {setting}, system {locale})"
+"doctor.terminal" = "Terminal: {term}, {size}, colors {colors}"
+"doctor.not_terminal" = "Output isn't going to a terminal; the interactive shell needs one."
+"doctor.store_ok" = "{store}: ready for agency passwords"
+"doctor.store_fail" = "{store} isn't available, so agency passwords can't be saved yet: {error}"
+"doctor.log_ok" = "Log folder: {path}"
+"doctor.log_fail" = "Can't write to the log folder {path}: {error}"
+"doctor.all_ok" = "Everything XSpace needs is in place."
+"doctor.problems" = "Problems found: {count}"
+"doctor.unknown" = "unknown"
+"doctor.on" = "on"
+"doctor.off" = "off"
+
+"settings.title" = "Settings"
+"settings.language" = "language = {value}: {meaning}"
+"settings.lang_auto" = "follow the system, now {lang}"
+"settings.usage" = "Change it with /settings language auto, en or id."
+"settings.saved_language" = "Language set to {lang}."
+"settings.bad_value" = "There's no language {value}. Choose auto, en or id."
+"settings.unknown_key" = "There's no setting {key}. For now only language can be changed."
+"settings.save_failed" = "The settings couldn't be saved: {error}"
+"settings.no_folder" = "This system has no folder for XSpace's settings, so they can't be saved."
+"settings.override" = "This run uses --lang {lang}. The saved setting applies from the next run."
+
+"lang.en" = "English"
+"lang.id" = "Indonesian"
