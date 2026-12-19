@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! The interactive shell: an input box at the bottom of the terminal, output
-//! printed above it into the normal scrollback, and `/` opening the list of
-//! commands. It draws inline, without taking over the screen.
+//! The interactive shell: an input box under the output, which goes into the
+//! terminal's normal scrollback, and `/` opening the list of commands under the
+//! box. It draws inline, without taking over the screen, and the area under the
+//! output is only as tall as what it shows: the box and a hint, or the box and
+//! the list while it's open.
 
 use std::{
     io::{self, Stdout},
@@ -37,8 +39,9 @@ use crate::{
     output::{self, ACCENT},
 };
 
-/// The input box (3 rows) and the list or hint under it.
-const VIEWPORT_HEIGHT: u16 = 8;
+/// The input box: one line of input between two borders.
+const BOX_HEIGHT: u16 = 3;
+/// The most commands the list shows at once.
 const LIST_ROWS: usize = 5;
 /// How long a first Ctrl+C on an empty line waits for the second.
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
@@ -366,6 +369,32 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
+/// The rows the area under the output needs: the box, then the open list or one hint line.
+pub fn area_height(state: &State) -> u16 {
+    let below = state.matches().len().clamp(1, LIST_ROWS);
+    BOX_HEIGHT + below as u16
+}
+
+fn open_terminal(height: u16) -> io::Result<Term> {
+    Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Inline(height),
+        },
+    )
+}
+
+/// Gives the area under the output the height it needs. ratatui can't resize an inline
+/// viewport, so the old one is cleared and a new one opens where it started.
+fn fit(term: &mut Term, height: &mut u16, needed: u16) -> io::Result<()> {
+    if *height != needed {
+        term.clear()?;
+        *term = open_terminal(needed)?;
+        *height = needed;
+    }
+    Ok(())
+}
+
 /// Prints lines into the scrollback above the input box.
 fn print_above(term: &mut Term, lines: Vec<Line<'static>>) -> io::Result<()> {
     if lines.is_empty() {
@@ -434,16 +463,13 @@ pub fn run(ctx: &mut Ctx) -> io::Result<()> {
 }
 
 fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
-    let mut term = Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Inline(VIEWPORT_HEIGHT),
-        },
-    )?;
-    welcome(&mut term, ctx, color)?;
     let mut state = State::default();
+    let mut height = area_height(&state);
+    let mut term = open_terminal(height)?;
+    welcome(&mut term, ctx, color)?;
     let mut armed = false;
     loop {
+        fit(&mut term, &mut height, area_height(&state))?;
         term.draw(|frame| render(frame, &state, ctx, color))?;
         // Wake up now and then only to let the "press Ctrl+C again" hint expire.
         while !event::poll(Duration::from_millis(250))? {
@@ -460,6 +486,8 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
                 Action::None => {}
                 Action::Exit => break,
                 Action::Run(line) => {
+                    // Close the list first, so the output lands right above the box.
+                    fit(&mut term, &mut height, area_height(&state))?;
                     let mut lines = vec![echo(&line, color)];
                     match commands::run_line(ctx, &line) {
                         Outcome::Exit => {
@@ -591,8 +619,26 @@ mod tests {
         assert!(s.input.text().ends_with(shown));
     }
 
+    #[test]
+    fn the_area_is_only_as_tall_as_what_it_shows() {
+        assert_eq!(area_height(&State::default()), BOX_HEIGHT + 1);
+        assert_eq!(
+            area_height(&typed("/")),
+            BOX_HEIGHT + COMMANDS.len().min(LIST_ROWS) as u16
+        );
+        assert_eq!(area_height(&typed("/do")), BOX_HEIGHT + 1);
+        assert_eq!(area_height(&typed("/settings language")), BOX_HEIGHT + 1);
+        let mut s = typed("/");
+        s.on_key(key(KeyCode::Enter));
+        assert_eq!(
+            area_height(&s),
+            BOX_HEIGHT + 1,
+            "running a command closes the list"
+        );
+    }
+
     fn screen(state: &State, ctx: &Ctx) -> String {
-        let mut term = Terminal::new(TestBackend::new(70, VIEWPORT_HEIGHT)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(70, area_height(state))).unwrap();
         term.draw(|f| render(f, state, ctx, false)).unwrap();
         term.backend()
             .buffer()
@@ -613,6 +659,10 @@ mod tests {
             listing.contains("Check that XSpace can run here"),
             "{listing}"
         );
+        let all = screen(&typed("/"), &ctx);
+        for (name, _) in COMMANDS {
+            assert!(all.contains(name), "{name} missing: {all}");
+        }
         let ctx = Ctx::new(None, Some("id_ID".into()), None);
         assert!(screen(&State::default(), &ctx).contains("untuk keluar"));
     }
