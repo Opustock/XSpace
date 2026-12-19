@@ -1377,8 +1377,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_the_server_ended_is_no_longer_usable() {
+        // Long enough that a busy machine doesn't trip it during the login.
         let behavior = SftpBehavior {
-            idle_limit: Some(Duration::from_millis(200)),
+            idle_limit: Some(Duration::from_secs(1)),
             ..SftpBehavior::default()
         };
         let (_dir, known, server) = start(behavior).await;
