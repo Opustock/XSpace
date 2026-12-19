@@ -106,6 +106,58 @@ impl Messages {
         }
         text
     }
+
+    /// A count with its noun, from the `key.one` or `key.other` message, which
+    /// hold `{n}`. Indonesian has one form for both.
+    pub fn plural(&self, key: &str, n: u64) -> String {
+        let form = if n == 1 { "one" } else { "other" };
+        self.fmt(&format!("{key}.{form}"), &[("n", &self.count(n))])
+    }
+
+    /// A whole number with this language's thousands separator: 37,781 or 37.781.
+    pub fn count(&self, n: u64) -> String {
+        let separator = match self.lang {
+            Lang::En => ',',
+            Lang::Id => '.',
+        };
+        let digits = n.to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(separator);
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// A number with a fixed count of decimals and this language's decimal mark: 3.1 or 3,1.
+    pub fn decimal(&self, value: f64, places: usize) -> String {
+        let text = format!("{value:.places$}");
+        match self.lang {
+            Lang::En => text,
+            Lang::Id => text.replace('.', ","),
+        }
+    }
+
+    /// A size in bytes, in decimal units as macOS shows them: 950 KB, 12.5 MB, 3.1 GB.
+    pub fn size(&self, bytes: u64) -> String {
+        const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+        if bytes < 1000 {
+            return format!("{bytes} B");
+        }
+        let mut value = bytes as f64 / 1000.0;
+        let mut unit = 0;
+        loop {
+            let places = if value < 99.95 { 1 } else { 0 };
+            let shown = (value * 10f64.powi(places)).round() / 10f64.powi(places);
+            if shown < 1000.0 || unit == UNITS.len() - 1 {
+                return format!("{} {}", self.decimal(shown, places as usize), UNITS[unit]);
+            }
+            value /= 1000.0;
+            unit += 1;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -156,5 +208,39 @@ mod tests {
         let m = Messages::new(Lang::Id);
         assert!(m.fmt("shell.unknown", &[("name", "foo")]).contains("/foo"));
         assert_eq!(m.get("no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn numbers_follow_the_language() {
+        let en = Messages::new(Lang::En);
+        let id = Messages::new(Lang::Id);
+        assert_eq!(en.count(37_781), "37,781");
+        assert_eq!(id.count(37_781), "37.781");
+        assert_eq!(en.count(412), "412");
+        assert_eq!(en.count(1_000_000), "1,000,000");
+        assert_eq!(en.decimal(66.5856, 1), "66.6");
+        assert_eq!(id.decimal(66.5856, 1), "66,6");
+    }
+
+    #[test]
+    fn sizes_use_decimal_units() {
+        let en = Messages::new(Lang::En);
+        let id = Messages::new(Lang::Id);
+        assert_eq!(en.size(999), "999 B");
+        assert_eq!(en.size(950_000), "950 KB");
+        assert_eq!(en.size(12_500_000), "12.5 MB");
+        assert_eq!(id.size(3_100_000_000), "3,1 GB");
+        // Rounding up to the next unit shows it in that unit.
+        assert_eq!(en.size(999_960), "1.0 MB");
+        assert_eq!(en.size(281_000_000_000), "281 GB");
+    }
+
+    #[test]
+    fn plurals_take_the_right_form() {
+        let en = Messages::new(Lang::En);
+        let id = Messages::new(Lang::Id);
+        assert_eq!(en.plural("upload.files", 1), "1 file");
+        assert_eq!(en.plural("upload.files", 1_200), "1,200 files");
+        assert_eq!(id.plural("upload.files", 1_200), "1.200 berkas");
     }
 }

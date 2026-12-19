@@ -147,3 +147,183 @@ fn every_run_is_logged_with_listed_fields_only() {
         }
     }
 }
+
+fn write(path: &Path, data: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+}
+
+/// The start of a JPEG of this size, padded to `size` bytes: enough for its size to be read.
+fn jpeg(width: u16, height: u16, channels: u8, size: usize) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xC0];
+    out.extend_from_slice(&(8 + 3 * u16::from(channels)).to_be_bytes());
+    out.push(8);
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.push(channels);
+    for c in 0..channels {
+        out.extend_from_slice(&[c + 1, 0x11, 0]);
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    out.resize(size, 0);
+    out
+}
+
+/// A folder with a file for each rule the preview shows.
+fn batch(t: &TempDir) -> PathBuf {
+    let batch = t.0.join("batch");
+    write(&batch.join("big.jpg"), &jpeg(4000, 3000, 3, 1_200_000));
+    write(&batch.join("small.jpg"), &jpeg(1000, 1000, 3, 1_200_000));
+    write(&batch.join("cmyk.jpg"), &jpeg(4000, 3000, 4, 1_200_000));
+    write(&batch.join("clip.mp4"), &vec![0; 2_000_000]);
+    write(&batch.join("notes.txt"), b"x");
+    write(&batch.join("more/extra.mp4"), b"x");
+    batch
+}
+
+#[test]
+fn upload_previews_what_each_agency_would_take() {
+    let t = TempDir::new();
+    let batch = batch(&t);
+    let args = [
+        "upload",
+        batch.to_str().unwrap(),
+        "--to",
+        "shutterstock,dreamstime",
+        "--dry-run",
+    ];
+    let o = xspace(&t.0, &args);
+    let text = stdout(&o);
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(text.contains(": 5 files, 5.6 MB"), "{text}");
+    assert!(text.contains("1 subfolder with 1 file left out"), "{text}");
+    assert!(
+        text.contains("Shutterstock: 3 files to send, 4.4 MB"),
+        "{text}"
+    );
+    assert!(
+        text.contains("✗ 1 file not sent: Shutterstock doesn't take .txt files\n  notes.txt"),
+        "{text}"
+    );
+    assert!(
+        text.contains("✗ 1 file not sent: under 4 MP\n  small.jpg"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Dreamstime: 2 files to send, 3.2 MB"),
+        "{text}"
+    );
+    assert!(
+        text.contains("a grayscale or CMYK JPEG; Dreamstime takes RGB only\n  cmyk.jpg"),
+        "{text}"
+    );
+    assert!(text.contains("under 3 MP\n  small.jpg"), "{text}");
+    assert!(
+        text.contains("Nothing was sent: this was a preview."),
+        "{text}"
+    );
+
+    let mut id_args = vec!["--lang", "id"];
+    id_args.extend(args);
+    let id = stdout(&xspace(&t.0, &id_args));
+    assert!(id.contains(": 5 berkas, 5,6 MB"), "{id}");
+    assert!(id.contains("1 berkas tidak dikirim: di bawah 4 MP"), "{id}");
+}
+
+#[test]
+fn upload_takes_subfolders_when_asked() {
+    let t = TempDir::new();
+    let batch = batch(&t);
+    let o = xspace(
+        &t.0,
+        &[
+            "upload",
+            batch.to_str().unwrap(),
+            "--to",
+            "vecteezy",
+            "--subfolders",
+            "--dry-run",
+        ],
+    );
+    let text = stdout(&o);
+    assert!(text.contains(": 6 files"), "{text}");
+    assert!(!text.contains("left out"), "{text}");
+    // Vecteezy takes small images but not files under 1 MB.
+    assert!(
+        text.contains("✗ 1 file not sent: smaller than 1 MB\n  more/extra.mp4"),
+        "{text}"
+    );
+}
+
+#[test]
+fn upload_refuses_unknown_agencies_and_missing_folders() {
+    let t = TempDir::new();
+    let batch = batch(&t);
+    let o = xspace(
+        &t.0,
+        &[
+            "upload",
+            batch.to_str().unwrap(),
+            "--to",
+            "pixta",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains(
+            "There's no agency pixta. Choose from adobe, dreamstime, shutterstock, vecteezy."
+        ),
+        "{}",
+        stdout(&o)
+    );
+    let o = xspace(
+        &t.0,
+        &[
+            "upload",
+            batch.to_str().unwrap(),
+            "--to",
+            "vecteezy,,",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    let o = xspace(&t.0, &["upload", batch.to_str().unwrap(), "--to", ","]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("Choose at least one agency with --to"),
+        "{}",
+        stdout(&o)
+    );
+    let missing = t.0.join("nope");
+    let o = xspace(
+        &t.0,
+        &[
+            "upload",
+            missing.to_str().unwrap(),
+            "--to",
+            "vecteezy",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    let text = stdout(&o);
+    assert!(text.contains("nope: not found"), "{text}");
+    assert!(text.contains("No files found."), "{text}");
+}
+
+#[test]
+fn upload_without_dry_run_sends_nothing_yet() {
+    let t = TempDir::new();
+    let batch = batch(&t);
+    let o = xspace(
+        &t.0,
+        &["upload", batch.to_str().unwrap(), "--to", "shutterstock"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("This version can't send yet, so nothing was sent."),
+        "{}",
+        stdout(&o)
+    );
+}

@@ -2693,6 +2693,7 @@ dependencies = [
  "ratatui",
  "serde_json",
  "xspace-core",
+ "xspace-upload",
 ]
 
 [[package]]

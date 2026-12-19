@@ -8,3 +8,5 @@ All notable changes to XSpace are recorded here. The format follows
 
 - A terminal shell: type `/` for commands, with `/help`, `/about`, `/doctor` and `/settings`.
 - English and Indonesian, following your system's language until you choose one.
+- `xspace upload <folders> --to <agencies> --dry-run` shows which files Adobe Stock, Dreamstime, Shutterstock and
+  Vecteezy would take, and why the others would stay behind.

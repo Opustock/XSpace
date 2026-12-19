@@ -8,8 +8,9 @@ mod commands;
 mod context;
 mod output;
 mod shell;
+mod upload;
 
-use std::{io::IsTerminal, panic::PanicHookInfo, process::ExitCode, time::Instant};
+use std::{io::IsTerminal, panic::PanicHookInfo, path::PathBuf, process::ExitCode, time::Instant};
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -42,6 +43,21 @@ enum Command {
     Doctor,
     /// Show the settings, or change one: xspace settings language auto|en|id
     Settings { args: Vec<String> },
+    /// Preview an upload: which files each agency would take, and why the rest wouldn't
+    Upload {
+        /// Folders or files to send
+        #[arg(required = true, value_name = "FOLDER|FILE")]
+        sources: Vec<PathBuf>,
+        /// Agencies, separated by commas: adobe, dreamstime, shutterstock, vecteezy
+        #[arg(long, required = true, value_delimiter = ',', value_name = "AGENCY")]
+        to: Vec<String>,
+        /// Include the files in subfolders
+        #[arg(long)]
+        subfolders: bool,
+        /// Only show what each agency would get. This version can't send yet.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn parse_lang(value: &str) -> Result<LanguageSetting, String> {
@@ -58,6 +74,7 @@ fn main() -> ExitCode {
         Some(Command::About) => "about",
         Some(Command::Doctor) => "doctor",
         Some(Command::Settings { .. }) => "settings",
+        Some(Command::Upload { .. }) => "upload",
     };
     ctx.log.event(
         "run",
@@ -85,6 +102,22 @@ fn main() -> ExitCode {
             let (out, ok) = commands::settings(&mut ctx, &args);
             output::print(&out, color);
             u8::from(!ok)
+        }
+        Some(Command::Upload {
+            sources,
+            to,
+            subfolders,
+            dry_run,
+        }) => {
+            let request = upload::Request {
+                sources,
+                to,
+                subfolders,
+                dry_run,
+            };
+            let (out, rc) = upload::run(&ctx, &request);
+            output::print(&out, color);
+            rc
         }
         None if stdout_is_terminal && std::io::stdin().is_terminal() => {
             match shell::run(&mut ctx) {

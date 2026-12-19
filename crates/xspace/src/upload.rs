@@ -1,0 +1,322 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! `xspace upload`. For now it previews: which files each agency would get, and
+//! why the rest would stay behind. Sending comes in a later version.
+
+use std::path::{Path, PathBuf};
+
+use xspace_core::{i18n::Messages, paths};
+use xspace_upload::{
+    agency::{self, AGENCIES, Agency, Size},
+    preview::{self, AgencyPreview, Caution, Refusal},
+    scan::{self, File, Scan, Source, SourceProblem},
+};
+
+use crate::{
+    context::Ctx,
+    output::{Output, Tone, out},
+};
+
+/// How many names a group lists before "and N more".
+const NAMES_SHOWN: usize = 10;
+
+pub struct Request {
+    pub sources: Vec<PathBuf>,
+    pub to: Vec<String>,
+    pub subfolders: bool,
+    pub dry_run: bool,
+}
+
+/// Runs `xspace upload`, returning what to show and the exit code: 0 for a
+/// preview, 2 when a source or an agency is wrong or sending was asked for.
+pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
+    let m = &ctx.msgs;
+    let list = AGENCIES.iter().map(|a| a.id).collect::<Vec<_>>().join(", ");
+    let mut agencies: Vec<&'static Agency> = Vec::new();
+    // "--to shutterstock," leaves an empty name behind, which means nothing.
+    for name in req.to.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        let Some(agency) = agency::find(name) else {
+            let text = m.fmt("upload.unknown_agency", &[("name", name), ("list", &list)]);
+            return (vec![out(Tone::Fail, text)], 2);
+        };
+        if !agencies.contains(&agency) {
+            agencies.push(agency);
+        }
+    }
+    if agencies.is_empty() {
+        let text = m.fmt("upload.no_agency", &[("list", &list)]);
+        return (vec![out(Tone::Fail, text)], 2);
+    }
+    let sources: Vec<Source> = req
+        .sources
+        .iter()
+        .map(|path| Source {
+            path: path.clone(),
+            subfolders: req.subfolders,
+        })
+        .collect();
+    let bases: Vec<PathBuf> = sources
+        .iter()
+        .map(|s| std::path::absolute(&s.path).unwrap_or_else(|_| s.path.clone()))
+        .collect();
+    let scan = scan::scan(&sources);
+    let previews = preview::preview(&scan.files, &vec![agencies; sources.len()]);
+
+    let mut o = vec![out(Tone::Title, m.get("upload.title"))];
+    let problems = source_lines(m, &bases, &scan, &mut o);
+    if scan.files.is_empty() {
+        o.push(out(Tone::Warn, m.get("upload.no_files")));
+    } else {
+        for p in &previews {
+            o.push(out(Tone::Plain, ""));
+            agency_lines(m, &bases, &scan, p, &mut o);
+        }
+    }
+    o.push(out(Tone::Plain, ""));
+    if req.dry_run {
+        o.push(out(Tone::Dim, m.get("upload.dry_run")));
+    } else {
+        o.push(out(Tone::Warn, m.get("upload.cant_send_yet")));
+    }
+    let rc = if problems || !req.dry_run { 2 } else { 0 };
+    (o, rc)
+}
+
+/// One line per source, and whether any source was wrong.
+fn source_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, o: &mut Output) -> bool {
+    let mut problems = false;
+    for (base, report) in bases.iter().zip(&scan.sources) {
+        let path = paths::display(base);
+        let path = path.as_str();
+        match &report.problem {
+            Some(problem) => {
+                problems = true;
+                let text = match problem {
+                    SourceProblem::NotFound => m.fmt("upload.not_found", &[("path", path)]),
+                    SourceProblem::NotFileOrFolder => {
+                        m.fmt("upload.not_file_or_folder", &[("path", path)])
+                    }
+                    SourceProblem::Unreadable(error) => m.fmt(
+                        "upload.source_unreadable",
+                        &[("path", path), ("error", error)],
+                    ),
+                };
+                o.push(out(Tone::Fail, text));
+            }
+            None => {
+                let files = m.plural("upload.files", report.files as u64);
+                let size = m.size(report.bytes);
+                o.push(out(
+                    Tone::Plain,
+                    m.fmt(
+                        "upload.source",
+                        &[("path", path), ("files", &files), ("size", &size)],
+                    ),
+                ));
+                if report.left_out_folders > 0 {
+                    let folders = m.plural("upload.subfolders", report.left_out_folders as u64);
+                    let files = m.plural("upload.files", report.left_out_files as u64);
+                    o.push(out(
+                        Tone::Dim,
+                        format!(
+                            "  {}",
+                            m.fmt(
+                                "upload.left_out",
+                                &[("folders", &folders), ("files", &files)]
+                            )
+                        ),
+                    ));
+                }
+                if report.unreadable > 0 {
+                    let items = m.plural("upload.items", report.unreadable as u64);
+                    o.push(out(
+                        Tone::Warn,
+                        m.fmt("upload.unreadable", &[("items", &items)]),
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview, o: &mut Output) {
+    let agency = p.agency.name;
+    let title = if p.send.is_empty() {
+        m.fmt("upload.agency_nothing", &[("agency", agency)])
+    } else {
+        let files = m.plural("upload.files", p.send.len() as u64);
+        let size = m.size(p.bytes);
+        m.fmt(
+            "upload.agency",
+            &[("agency", agency), ("files", &files), ("size", &size)],
+        )
+    };
+    o.push(out(Tone::Title, title));
+    if !p.agency.tested {
+        o.push(out(
+            Tone::Dim,
+            m.fmt("upload.untested", &[("agency", agency)]),
+        ));
+    }
+    if let Some(limit) = p.over_limit {
+        let size = m.size(p.bytes);
+        let limit = size_text(m, limit);
+        o.push(out(
+            Tone::Warn,
+            m.fmt(
+                "upload.over_limit",
+                &[("size", &size), ("limit", &limit), ("agency", agency)],
+            ),
+        ));
+    }
+
+    // Refusals with the same reason go together, in the order they first appear.
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, refusal) in &p.refused {
+        let reason = reason_text(m, p.agency, &scan.files[*i], refusal);
+        match groups.iter_mut().find(|(r, _)| *r == reason) {
+            Some((_, files)) => files.push(*i),
+            None => groups.push((reason, vec![*i])),
+        }
+    }
+    for (reason, files) in groups {
+        let count = m.plural("upload.files", files.len() as u64);
+        o.push(out(
+            Tone::Fail,
+            m.fmt("upload.refused", &[("files", &count), ("reason", &reason)]),
+        ));
+        o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
+    }
+
+    for caution in [Caution::UnreadImage, Caution::Spaces, Caution::NonAscii] {
+        let files: Vec<usize> = p
+            .cautions
+            .iter()
+            .filter(|(_, c)| *c == caution)
+            .map(|(i, _)| *i)
+            .collect();
+        if files.is_empty() {
+            continue;
+        }
+        let count = m.plural("upload.files", files.len() as u64);
+        let text = match caution {
+            Caution::UnreadImage => m.fmt("upload.caution.unread_image", &[("files", &count)]),
+            Caution::Spaces => m.fmt(
+                "upload.caution.spaces",
+                &[("files", &count), ("agency", agency)],
+            ),
+            Caution::NonAscii => m.fmt("upload.caution.non_ascii", &[("files", &count)]),
+        };
+        o.push(out(Tone::Warn, text));
+        o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
+    }
+}
+
+fn reason_text(m: &Messages, agency: &Agency, file: &File, refusal: &Refusal) -> String {
+    let name = agency.name;
+    match refusal {
+        Refusal::UnsafeName => m.get("upload.reason.unsafe_name").to_string(),
+        Refusal::NameNotText => m.get("upload.reason.name_not_text").to_string(),
+        Refusal::Empty => m.get("upload.reason.empty").to_string(),
+        Refusal::Type if file.ext.is_empty() => m.fmt("upload.reason.no_ext", &[("agency", name)]),
+        Refusal::Type => m.fmt(
+            "upload.reason.type",
+            &[("agency", name), ("ext", &file.ext)],
+        ),
+        Refusal::TooSmall(size) => {
+            m.fmt("upload.reason.too_small", &[("size", &size_text(m, *size))])
+        }
+        Refusal::TooBig(size) => m.fmt("upload.reason.too_big", &[("size", &size_text(m, *size))]),
+        Refusal::FewMegapixels(min) => {
+            m.fmt("upload.reason.megapixels", &[("mp", &number(m, *min))])
+        }
+        Refusal::NotRgb(_) => m.fmt("upload.reason.not_rgb", &[("agency", name)]),
+        Refusal::SameName { .. } => m.fmt("upload.reason.same_name", &[("agency", name)]),
+    }
+}
+
+/// A limit as the agency writes it: "45 MB", "1 GB".
+fn size_text(m: &Messages, size: Size) -> String {
+    format!("{} {}", m.count(size.amount), size.unit_symbol())
+}
+
+/// 4 for 4.0, 3.5 or 3,5 otherwise.
+fn number(m: &Messages, value: f64) -> String {
+    if value.fract() == 0.0 {
+        m.count(value as u64)
+    } else {
+        m.decimal(value, 1)
+    }
+}
+
+/// The files' names, indented, up to `NAMES_SHOWN` and then how many more.
+fn names_line(m: &Messages, bases: &[PathBuf], scan: &Scan, files: &[usize]) -> String {
+    let shown: Vec<String> = files
+        .iter()
+        .take(NAMES_SHOWN)
+        .map(|&i| shown_name(&scan.files[i], &bases[scan.files[i].source]))
+        .collect();
+    let mut line = format!("  {}", shown.join(", "));
+    if files.len() > NAMES_SHOWN {
+        let more = m.count((files.len() - NAMES_SHOWN) as u64);
+        line.push(' ');
+        line.push_str(&m.fmt("upload.more", &[("count", &more)]));
+    }
+    line
+}
+
+/// A file's path inside its source folder, so files from subfolders can be
+/// told apart, with control characters escaped so they can't upset the terminal.
+fn shown_name(file: &File, base: &Path) -> String {
+    let rel = file.path.strip_prefix(base).unwrap_or(&file.path);
+    let text = if rel.as_os_str().is_empty() {
+        file.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        rel.to_string_lossy().into_owned()
+    };
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_in_names_are_escaped() {
+        let file = File {
+            path: PathBuf::from("/batch/a\nb.jpg"),
+            name: Some("a\nb.jpg".into()),
+            ext: ".jpg".into(),
+            size: 1,
+            kind: None,
+            image: None,
+            source: 0,
+        };
+        assert_eq!(shown_name(&file, Path::new("/batch")), "a\\nb.jpg");
+        assert_eq!(shown_name(&file, Path::new("/batch/a\nb.jpg")), "a\\nb.jpg");
+    }
+
+    #[test]
+    fn limits_read_as_the_agency_writes_them() {
+        let en = Messages::new(xspace_core::i18n::Lang::En);
+        let id = Messages::new(xspace_core::i18n::Lang::Id);
+        assert_eq!(size_text(&en, Size::mb(45)), "45 MB");
+        assert_eq!(size_text(&id, Size::gb(1)), "1 GB");
+        assert_eq!(number(&en, 4.0), "4");
+        assert_eq!(number(&id, 3.5), "3,5");
+    }
+}
