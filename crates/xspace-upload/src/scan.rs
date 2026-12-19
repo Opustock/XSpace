@@ -258,8 +258,12 @@ pub(crate) mod tests {
         t.write("b.mp4", b"video");
         t.write("a.JPG", &jpeg_bytes(4000, 3000, 3, &[]));
         t.write("c.png", &png_bytes(2000, 1000));
-        for junk in [".DS_Store", "._a.JPG", "Thumbs.db", "desktop.ini", "Icon\r"] {
+        for junk in [".DS_Store", "._a.JPG", "Thumbs.db", "desktop.ini"] {
             t.write(junk, b"x");
+        }
+        // macOS's folder icon file. Windows doesn't allow its carriage return in a name.
+        if cfg!(not(windows)) {
+            t.write("Icon\r", b"x");
         }
         let s = scan(&[folder(&t.0, false)]);
         assert_eq!(names(&s), ["a.JPG", "b.mp4", "c.png"]);

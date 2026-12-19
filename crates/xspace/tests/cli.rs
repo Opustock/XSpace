@@ -248,9 +248,11 @@ fn upload_takes_subfolders_when_asked() {
     let text = stdout(&o);
     assert!(text.contains(": 6 files"), "{text}");
     assert!(!text.contains("left out"), "{text}");
-    // Vecteezy refuses files under 1 MB, whatever their kind.
+    // Vecteezy refuses files under 1 MB, whatever their kind. Names in subfolders
+    // are shown with the system's separator.
+    let extra = format!("more{}extra.mp4", std::path::MAIN_SEPARATOR);
     assert!(
-        text.contains("✗ 1 file not sent: smaller than 1 MB\n  more/extra.mp4"),
+        text.contains(&format!("✗ 1 file not sent: smaller than 1 MB\n  {extra}")),
         "{text}"
     );
 }
