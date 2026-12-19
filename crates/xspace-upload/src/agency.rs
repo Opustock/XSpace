@@ -4,7 +4,8 @@
 
 //! The agencies XSpace uploads to: where their servers are and which files they
 //! take. This is data, apart from the code that uses it, because it changes
-//! when an agency changes its rules.
+//! when an agency changes its rules. The rules come from each agency's help
+//! pages for contributors.
 
 /// What a file holds, judged by its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -19,7 +20,9 @@ impl Kind {
     pub fn of(ext: &str) -> Option<Kind> {
         match ext {
             ".jpg" | ".jpeg" | ".png" | ".tif" | ".tiff" | ".webp" | ".heic" => Some(Kind::Image),
-            ".mov" | ".mp4" | ".m4v" | ".avi" | ".mxf" | ".mkv" | ".webm" => Some(Kind::Video),
+            ".mov" | ".mp4" | ".mpg" | ".m4v" | ".avi" | ".mxf" | ".mkv" | ".webm" => {
+                Some(Kind::Video)
+            }
             ".eps" | ".ai" | ".svg" => Some(Kind::Vector),
             _ => None,
         }
@@ -80,7 +83,6 @@ impl Size {
             }
     }
 
-    /// As the agency writes it, without the number's formatting: the unit's symbol.
     pub fn unit_symbol(self) -> &'static str {
         match self.unit {
             Unit::Mb => "MB",
@@ -89,35 +91,58 @@ impl Size {
     }
 }
 
+/// What an agency takes for a group of extensions.
+#[derive(Debug)]
+pub struct Format {
+    /// Lowercase, with their dot.
+    pub extensions: &'static [&'static str],
+    pub min_size: Option<Size>,
+    pub max_size: Option<Size>,
+    /// Checked for the images whose header XSpace reads: JPEG, PNG and TIFF.
+    pub min_megapixels: Option<f64>,
+    pub max_megapixels: Option<f64>,
+    /// The agency drops files in grayscale or CMYK.
+    pub rgb_only: bool,
+}
+
+const FORMAT: Format = Format {
+    extensions: &[],
+    min_size: None,
+    max_size: None,
+    min_megapixels: None,
+    max_megapixels: None,
+    rgb_only: false,
+};
+
+/// What an agency asks of file names, beyond what every agency needs.
+#[derive(Debug)]
+pub struct Names {
+    /// It advises against spaces.
+    pub avoid_spaces: bool,
+    /// It asks for letters, digits and underscores only. Hyphens are let
+    /// through, since the agency takes them in practice.
+    pub plain: bool,
+    /// Its metadata CSV matches names up to this many characters.
+    pub csv_max: Option<usize>,
+}
+
+const NAMES: Names = Names {
+    avoid_spaces: false,
+    plain: false,
+    csv_max: None,
+};
+
 /// What an agency takes through FTPS or SFTP.
 #[derive(Debug)]
 pub struct Rules {
-    /// The extensions it takes, lowercase with their dot.
-    pub extensions: &'static [&'static str],
-    /// The smallest image it takes, in megapixels.
-    pub min_megapixels: Option<f64>,
-    /// The smallest file of any kind.
-    pub min_size: Option<Size>,
-    /// The biggest file of a kind.
-    pub max_size: &'static [(Kind, Size)],
-    /// It drops JPEGs in grayscale or CMYK.
-    pub jpeg_rgb_only: bool,
-    /// The most it advises sending at once; more only gets a warning.
-    pub upload_limit: Option<Size>,
-    /// It advises against spaces in file names.
-    pub avoid_spaces: bool,
+    pub formats: &'static [Format],
+    pub names: Names,
 }
 
 impl Rules {
-    pub fn takes(&self, ext: &str) -> bool {
-        self.extensions.contains(&ext)
-    }
-
-    pub fn max_size(&self, kind: Kind) -> Option<Size> {
-        self.max_size
-            .iter()
-            .find(|(k, _)| *k == kind)
-            .map(|(_, size)| *size)
+    /// The format an extension belongs to, if the agency takes it.
+    pub fn format(&self, ext: &str) -> Option<&Format> {
+        self.formats.iter().find(|f| f.extensions.contains(&ext))
     }
 }
 
@@ -151,6 +176,8 @@ impl Agency {
     }
 }
 
+const JPEG: &[&str] = &[".jpg", ".jpeg"];
+
 /// Every agency, in alphabetical order.
 pub const AGENCIES: &[Agency] = &[
     Agency {
@@ -162,13 +189,29 @@ pub const AGENCIES: &[Agency] = &[
         folders: &[],
         tested: false,
         rules: Rules {
-            extensions: &[".jpg", ".jpeg", ".eps", ".ai", ".mov", ".mp4"],
-            min_megapixels: Some(4.0),
-            min_size: None,
-            max_size: &[(Kind::Image, Size::mb(45))],
-            jpeg_rgb_only: false,
-            upload_limit: None,
-            avoid_spaces: false,
+            formats: &[
+                Format {
+                    extensions: JPEG,
+                    max_size: Some(Size::mb(45)),
+                    min_megapixels: Some(4.0),
+                    max_megapixels: Some(100.0),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".ai", ".eps", ".svg"],
+                    max_size: Some(Size::mb(45)),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".mov", ".mp4", ".mpg"],
+                    max_size: Some(Size::mb(3900)),
+                    ..FORMAT
+                },
+            ],
+            names: Names {
+                csv_max: Some(30),
+                ..NAMES
+            },
         },
     },
     Agency {
@@ -180,13 +223,22 @@ pub const AGENCIES: &[Agency] = &[
         folders: &[(Kind::Video, "/video")],
         tested: true,
         rules: Rules {
-            extensions: &[".jpg", ".jpeg", ".mov", ".mp4"],
-            min_megapixels: Some(3.0),
-            min_size: None,
-            max_size: &[],
-            jpeg_rgb_only: true,
-            upload_limit: Some(Size::gb(1)),
-            avoid_spaces: false,
+            formats: &[
+                Format {
+                    extensions: JPEG,
+                    max_size: Some(Size::gb(1)),
+                    min_megapixels: Some(3.0),
+                    max_megapixels: Some(70.0),
+                    rgb_only: true,
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".mov", ".mp4"],
+                    max_size: Some(Size::gb(1)),
+                    ..FORMAT
+                },
+            ],
+            names: NAMES,
         },
     },
     Agency {
@@ -198,13 +250,36 @@ pub const AGENCIES: &[Agency] = &[
         folders: &[],
         tested: true,
         rules: Rules {
-            extensions: &[".jpg", ".jpeg", ".eps", ".mov", ".mp4"],
-            min_megapixels: Some(4.0),
-            min_size: None,
-            max_size: &[],
-            jpeg_rgb_only: false,
-            upload_limit: None,
-            avoid_spaces: false,
+            formats: &[
+                Format {
+                    extensions: JPEG,
+                    max_size: Some(Size::mb(50)),
+                    min_megapixels: Some(4.0),
+                    max_megapixels: Some(150.0),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".tif", ".tiff"],
+                    max_size: Some(Size::gb(4)),
+                    min_megapixels: Some(4.0),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".eps"],
+                    max_size: Some(Size::mb(100)),
+                    ..FORMAT
+                },
+                // Its help pages give 4 GB and 10 GB for video; only the larger is certain.
+                Format {
+                    extensions: &[".mov", ".mp4"],
+                    max_size: Some(Size::gb(10)),
+                    ..FORMAT
+                },
+            ],
+            names: Names {
+                plain: true,
+                ..NAMES
+            },
         },
     },
     Agency {
@@ -215,14 +290,43 @@ pub const AGENCIES: &[Agency] = &[
         port: 22,
         folders: &[],
         tested: true,
+        // Files under 1 MB are marked as errors once they arrive, whatever their kind.
         rules: Rules {
-            extensions: &[".jpg", ".jpeg", ".png", ".eps", ".mov", ".mp4"],
-            min_megapixels: None,
-            min_size: Some(Size::mb(1)),
-            max_size: &[],
-            jpeg_rgb_only: false,
-            upload_limit: None,
-            avoid_spaces: true,
+            formats: &[
+                Format {
+                    extensions: JPEG,
+                    min_size: Some(Size::mb(1)),
+                    max_size: Some(Size::mb(50)),
+                    min_megapixels: Some(4.0),
+                    max_megapixels: Some(50.0),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".png"],
+                    min_size: Some(Size::mb(1)),
+                    max_size: Some(Size::mb(50)),
+                    min_megapixels: Some(4.0),
+                    max_megapixels: Some(25.0),
+                    ..FORMAT
+                },
+                Format {
+                    extensions: &[".eps"],
+                    min_size: Some(Size::mb(1)),
+                    max_size: Some(Size::mb(50)),
+                    ..FORMAT
+                },
+                // Its help pages give 4, 8 and 10 GB for video; only the largest is certain.
+                Format {
+                    extensions: &[".mov", ".mp4"],
+                    min_size: Some(Size::mb(1)),
+                    max_size: Some(Size::gb(10)),
+                    ..FORMAT
+                },
+            ],
+            names: Names {
+                avoid_spaces: true,
+                ..NAMES
+            },
         },
     },
 ];
@@ -245,11 +349,22 @@ mod tests {
             assert!(ids.insert(a.id), "{} twice", a.id);
             assert_eq!(a.id, a.id.to_ascii_lowercase());
             assert!(!a.name.is_empty() && !a.host.is_empty(), "{}", a.id);
-            assert!(!a.rules.extensions.is_empty(), "{}", a.id);
-            for ext in a.rules.extensions {
-                assert!(ext.starts_with('.'), "{}: {ext}", a.id);
-                assert_eq!(*ext, ext.to_ascii_lowercase(), "{}: {ext}", a.id);
-                assert!(Kind::of(ext).is_some(), "{}: {ext} has no kind", a.id);
+            assert!(!a.rules.formats.is_empty(), "{}", a.id);
+            let mut exts = HashSet::new();
+            for format in a.rules.formats {
+                assert!(!format.extensions.is_empty(), "{}", a.id);
+                for ext in format.extensions {
+                    assert!(exts.insert(*ext), "{}: {ext} in two formats", a.id);
+                    assert!(ext.starts_with('.'), "{}: {ext}", a.id);
+                    assert_eq!(*ext, ext.to_ascii_lowercase(), "{}: {ext}", a.id);
+                    assert!(Kind::of(ext).is_some(), "{}: {ext} has no kind", a.id);
+                }
+                if let (Some(min), Some(max)) = (format.min_size, format.max_size) {
+                    assert!(min.high() < max.low(), "{}: sizes", a.id);
+                }
+                if let (Some(min), Some(max)) = (format.min_megapixels, format.max_megapixels) {
+                    assert!(min < max, "{}: megapixels", a.id);
+                }
             }
             for (_, folder) in a.folders {
                 assert!(folder.starts_with('/'), "{}: {folder}", a.id);
@@ -266,6 +381,20 @@ mod tests {
         assert_eq!(find("Dreamstime").map(|a| a.name), Some("Dreamstime"));
         assert_eq!(find(" vecteezy ").map(|a| a.port), Some(22));
         assert!(find("pixta").is_none());
+    }
+
+    #[test]
+    fn formats_are_found_by_extension() {
+        let ss = &find("shutterstock").unwrap().rules;
+        assert_eq!(
+            ss.format(".tiff").and_then(|f| f.max_size),
+            Some(Size::gb(4))
+        );
+        assert_eq!(
+            ss.format(".jpg").and_then(|f| f.max_size),
+            Some(Size::mb(50))
+        );
+        assert!(ss.format(".png").is_none());
     }
 
     #[test]

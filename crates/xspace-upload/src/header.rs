@@ -7,7 +7,7 @@
 
 use std::{
     fs,
-    io::{self, BufReader, Read, Seek},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -15,7 +15,7 @@ use std::{
 pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
-    /// A JPEG's color channels: 3 for RGB, 1 for grayscale, 4 for CMYK. None for PNG.
+    /// A JPEG's color channels: 3 for RGB, 1 for grayscale, 4 for CMYK. None for PNG and TIFF.
     pub channels: Option<u8>,
 }
 
@@ -27,8 +27,8 @@ impl ImageInfo {
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// The size of a JPEG or PNG, told apart by their first bytes rather than the
-/// extension. None for other files, and for headers that can't be read.
+/// The size of a JPEG, PNG or TIFF, told apart by their first bytes rather
+/// than the extension. None for other files, and for headers that can't be read.
 pub fn read(path: &Path) -> Option<ImageInfo> {
     let file = fs::File::open(path).ok()?;
     read_from(&mut BufReader::new(file)).ok().flatten()
@@ -45,7 +45,11 @@ fn read_from<R: Read + Seek>(r: &mut R) -> io::Result<Option<ImageInfo>> {
     if start == PNG_SIGNATURE[..2] {
         return png(r);
     }
-    Ok(None)
+    match &start {
+        b"II" => tiff(r, true),
+        b"MM" => tiff(r, false),
+        _ => Ok(None),
+    }
 }
 
 /// Reads exactly `buf.len()` bytes; false when the file ends first.
@@ -137,6 +141,65 @@ fn png<R: Read>(r: &mut R) -> io::Result<Option<ImageInfo>> {
         height,
         channels: None,
     }))
+}
+
+/// The width and height tags of a TIFF's first image. BigTIFF, which only files
+/// over 4 GB need, is left unread.
+fn tiff<R: Read + Seek>(r: &mut R, little: bool) -> io::Result<Option<ImageInfo>> {
+    let u16_at = |b: &[u8]| {
+        let b = [b[0], b[1]];
+        if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    let u32_at = |b: &[u8]| {
+        let b = [b[0], b[1], b[2], b[3]];
+        if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
+    };
+    let mut head = [0u8; 6];
+    if !fill(r, &mut head)? || u16_at(&head) != 42 {
+        return Ok(None);
+    }
+    r.seek(SeekFrom::Start(u32_at(&head[2..]).into()))?;
+    let mut count = [0u8; 2];
+    if !fill(r, &mut count)? {
+        return Ok(None);
+    }
+    let (mut width, mut height) = (None, None);
+    for _ in 0..u16_at(&count) {
+        let mut entry = [0u8; 12];
+        if !fill(r, &mut entry)? {
+            return Ok(None);
+        }
+        // A SHORT value sits at the start of the value field, in either byte order.
+        let value = match u16_at(&entry[2..]) {
+            3 => u32::from(u16_at(&entry[8..])),
+            4 => u32_at(&entry[8..]),
+            _ => continue,
+        };
+        match u16_at(&entry) {
+            256 => width = Some(value),
+            257 => height = Some(value),
+            _ => {}
+        }
+        if let (Some(width), Some(height)) = (width, height) {
+            if width == 0 || height == 0 {
+                return Ok(None);
+            }
+            return Ok(Some(ImageInfo {
+                width,
+                height,
+                channels: None,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -235,6 +298,63 @@ pub(crate) mod tests {
         assert_eq!(info(b"GIF89a....".to_vec()), None);
         assert_eq!(info(Vec::new()), None);
         assert_eq!(info(jpeg_bytes(4000, 0, 3, &[])), None, "height set later");
+    }
+
+    /// A TIFF whose first image is `width` by `height`, with the width as a SHORT and
+    /// the height as a LONG, after another tag.
+    pub fn tiff_bytes(width: u16, height: u32, little: bool) -> Vec<u8> {
+        let u16b = |v: u16| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let u32b = |v: u32| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let mut out = if little {
+            b"II".to_vec()
+        } else {
+            b"MM".to_vec()
+        };
+        out.extend_from_slice(&u16b(42));
+        out.extend_from_slice(&u32b(8));
+        out.extend_from_slice(&u16b(3));
+        let entry = |tag: u16, kind: u16, value: [u8; 4]| {
+            let mut e = Vec::new();
+            e.extend_from_slice(&u16b(tag));
+            e.extend_from_slice(&u16b(kind));
+            e.extend_from_slice(&u32b(1));
+            e.extend_from_slice(&value);
+            e
+        };
+        let short = |v: u16| {
+            let b = u16b(v);
+            [b[0], b[1], 0, 0]
+        };
+        out.extend(entry(254, 4, u32b(0)));
+        out.extend(entry(256, 3, short(width)));
+        out.extend(entry(257, 4, u32b(height)));
+        out.extend_from_slice(&u32b(0));
+        out
+    }
+
+    #[test]
+    fn reads_a_tiff_header_in_both_byte_orders() {
+        for little in [true, false] {
+            let got = info(tiff_bytes(6000, 4000, little)).unwrap();
+            assert_eq!((got.width, got.height, got.channels), (6000, 4000, None));
+        }
+        let mut big_tiff = tiff_bytes(6000, 4000, true);
+        big_tiff[2] = 43;
+        assert_eq!(info(big_tiff), None);
+        assert_eq!(info(tiff_bytes(6000, 4000, false)[..20].to_vec()), None);
+        assert_eq!(info(tiff_bytes(0, 4000, true)), None);
     }
 
     #[test]

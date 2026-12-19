@@ -248,7 +248,7 @@ fn upload_takes_subfolders_when_asked() {
     let text = stdout(&o);
     assert!(text.contains(": 6 files"), "{text}");
     assert!(!text.contains("left out"), "{text}");
-    // Vecteezy takes small images but not files under 1 MB.
+    // Vecteezy refuses files under 1 MB, whatever their kind.
     assert!(
         text.contains("✗ 1 file not sent: smaller than 1 MB\n  more/extra.mp4"),
         "{text}"

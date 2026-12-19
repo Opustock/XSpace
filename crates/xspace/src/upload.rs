@@ -161,17 +161,6 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
             m.fmt("upload.untested", &[("agency", agency)]),
         ));
     }
-    if let Some(limit) = p.over_limit {
-        let size = m.size(p.bytes);
-        let limit = size_text(m, limit);
-        o.push(out(
-            Tone::Warn,
-            m.fmt(
-                "upload.over_limit",
-                &[("size", &size), ("limit", &limit), ("agency", agency)],
-            ),
-        ));
-    }
 
     // Refusals with the same reason go together, in the order they first appear.
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
@@ -191,16 +180,15 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
         o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
     }
 
-    for caution in [Caution::UnreadImage, Caution::Spaces, Caution::NonAscii] {
-        let files: Vec<usize> = p
-            .cautions
-            .iter()
-            .filter(|(_, c)| *c == caution)
-            .map(|(i, _)| *i)
-            .collect();
-        if files.is_empty() {
-            continue;
+    // Cautions likewise, each kind once.
+    let mut cautions: Vec<(Caution, Vec<usize>)> = Vec::new();
+    for (i, caution) in &p.cautions {
+        match cautions.iter_mut().find(|(c, _)| c == caution) {
+            Some((_, files)) => files.push(*i),
+            None => cautions.push((*caution, vec![*i])),
         }
+    }
+    for (caution, files) in cautions {
         let count = m.plural("upload.files", files.len() as u64);
         let text = match caution {
             Caution::UnreadImage => m.fmt("upload.caution.unread_image", &[("files", &count)]),
@@ -209,6 +197,18 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
                 &[("files", &count), ("agency", agency)],
             ),
             Caution::NonAscii => m.fmt("upload.caution.non_ascii", &[("files", &count)]),
+            Caution::NotPlain => m.fmt(
+                "upload.caution.not_plain",
+                &[("files", &count), ("agency", agency)],
+            ),
+            Caution::LongName(max) => m.fmt(
+                "upload.caution.long_name",
+                &[
+                    ("files", &count),
+                    ("max", &m.count(max as u64)),
+                    ("agency", agency),
+                ],
+            ),
         };
         o.push(out(Tone::Warn, text));
         o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
@@ -231,7 +231,10 @@ fn reason_text(m: &Messages, agency: &Agency, file: &File, refusal: &Refusal) ->
         }
         Refusal::TooBig(size) => m.fmt("upload.reason.too_big", &[("size", &size_text(m, *size))]),
         Refusal::FewMegapixels(min) => {
-            m.fmt("upload.reason.megapixels", &[("mp", &number(m, *min))])
+            m.fmt("upload.reason.few_megapixels", &[("mp", &number(m, *min))])
+        }
+        Refusal::ManyMegapixels(max) => {
+            m.fmt("upload.reason.many_megapixels", &[("mp", &number(m, *max))])
         }
         Refusal::NotRgb(_) => m.fmt("upload.reason.not_rgb", &[("agency", name)]),
         Refusal::SameName { .. } => m.fmt("upload.reason.same_name", &[("agency", name)]),
