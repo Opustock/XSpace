@@ -22,7 +22,10 @@ use tokio::{
 };
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-use crate::tls::{MissingIssuer, Tls};
+use crate::{
+    net::{self, DialError, Login, dial, open},
+    tls::{MissingIssuer, Tls},
+};
 
 /// The part of a file written at a time, and so how often progress is reported.
 const CHUNK: usize = 64 * 1024;
@@ -33,8 +36,6 @@ const AFTER_ERROR: Duration = Duration::from_secs(5);
 const GRACE: Duration = Duration::from_millis(500);
 /// The most read from a data connection after a file went out.
 const DRAIN_LIMIT: usize = 64 * 1024;
-/// TCP keepalive on the control connection, as curl does.
-const KEEPALIVE: Duration = Duration::from_secs(60);
 const MAX_LINE: usize = 8 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
 
@@ -56,26 +57,6 @@ impl Default for Options {
             reply: Duration::from_secs(30),
             idle: Duration::from_secs(30),
         }
-    }
-}
-
-/// Where and as whom to log in.
-#[derive(Clone, Copy)]
-pub struct Login<'a> {
-    pub host: &'a str,
-    pub port: u16,
-    pub username: &'a str,
-    pub password: &'a str,
-}
-
-/// Leaves out the password, so a debug print can't show it.
-impl fmt::Debug for Login<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Login")
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("username", &self.username)
-            .finish_non_exhaustive()
     }
 }
 
@@ -205,6 +186,15 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<DialError> for Error {
+    fn from(err: DialError) -> Error {
+        match err {
+            DialError::Timeout => Error::Timeout,
+            DialError::Connect(err) => Error::Connect(err),
+        }
+    }
+}
 
 /// A logged-in FTPS connection.
 pub struct Client {
@@ -699,50 +689,11 @@ async fn greet(login: &Login<'_>, options: Options) -> Result<TcpStream, Error> 
     plain.into_stream()
 }
 
-/// Connects to the first address that answers, IPv4 first: PASV, which
-/// servers without EPSV fall back to, only speaks IPv4.
-async fn dial(host: &str, port: u16, limit: Duration) -> Result<TcpStream, Error> {
-    let found = timeout(limit, tokio::net::lookup_host((host, port)))
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Connect)?;
-    let mut addrs: Vec<SocketAddr> = found.collect();
-    addrs.sort_by_key(SocketAddr::is_ipv6);
-    let mut last = Error::Connect(io::Error::new(io::ErrorKind::NotFound, "no address"));
-    for addr in addrs {
-        match open(addr, limit).await {
-            Ok(stream) => {
-                // The control connection sits idle while a long file goes out,
-                // and a NAT may drop it and the server's confirmation with it.
-                let keepalive = socket2::TcpKeepalive::new()
-                    .with_time(KEEPALIVE)
-                    .with_interval(KEEPALIVE);
-                let _ = socket2::SockRef::from(&stream).set_tcp_keepalive(&keepalive);
-                return Ok(stream);
-            }
-            Err(err) => last = err,
-        }
-    }
-    Err(last)
-}
-
-async fn open(addr: SocketAddr, limit: Duration) -> Result<TcpStream, Error> {
-    let stream = timeout(limit, TcpStream::connect(addr))
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Connect)?;
-    // Like curl: a command or the end of a file shouldn't wait on Nagle.
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
-}
-
-/// FTP ends a command at a line break, so an argument holding one would let a
-/// file name or a password add commands of its own.
 fn check_argument(arg: &str) -> Result<(), Error> {
-    if arg.is_empty() || arg.contains(['\r', '\n', '\0']) {
-        Err(Error::BadArgument)
-    } else {
+    if net::sendable(arg) {
         Ok(())
+    } else {
+        Err(Error::BadArgument)
     }
 }
 
@@ -1645,11 +1596,5 @@ mod tests {
             (Error::Stalled.to_string(), Error::Stalled.detail()),
             ("stalled".into(), None)
         );
-    }
-
-    #[test]
-    fn a_login_never_shows_its_password() {
-        let shown = format!("{:?}", login(21));
-        assert!(shown.contains(USER) && !shown.contains(PASSWORD), "{shown}");
     }
 }

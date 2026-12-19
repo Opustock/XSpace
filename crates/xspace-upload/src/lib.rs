@@ -4,14 +4,18 @@
 
 //! The upload tool: which agencies XSpace sends to and what they take
 //! (`agency`), the files chosen for an upload (`scan`, `header`), what each
-//! agency would get (`preview`), and the transfers (`ftps`, over `tls`).
-//! Nothing here prints; the shell and the command line show the results.
+//! agency would get (`preview`), and the transfers (`ftps` over `tls`, `sftp`
+//! with `known_hosts`, both over `net`). Nothing here prints; the shell and
+//! the command line show the results.
 
 pub mod agency;
 pub mod ftps;
 pub mod header;
+pub mod known_hosts;
+pub mod net;
 pub mod preview;
 pub mod scan;
+pub mod sftp;
 pub mod tls;
 
 #[cfg(test)]

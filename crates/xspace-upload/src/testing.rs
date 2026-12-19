@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! Servers for the transfer tests, on the loopback interface: an FTPS server
-//! that misbehaves on request, an HTTP server for caIssuers, and a CA that
-//! makes the certificates while the tests run, so no key sits in the
+//! Servers for the transfer tests, on the loopback interface: FTPS and SFTP
+//! servers that misbehave on request, an HTTP server for caIssuers, a proxy
+//! that makes the way to a server long, and a CA that makes the certificates
+//! while the tests run. Host keys are made then too, so no key sits in the
 //! repository.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     io::{self, Read, Write},
     sync::{
@@ -21,17 +23,34 @@ use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
 };
+use russh::{
+    Channel, ChannelId, MethodKind, MethodSet, Preferred, kex,
+    keys::PrivateKey,
+    server::{self, Auth, ChannelOpenHandle, Msg},
+};
+use russh_sftp::{
+    protocol::{
+        Attrs, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, Status, StatusCode,
+        Version,
+    },
+    server::StatusReply,
+};
 use rustls::{
     HandshakeKind, RootCertStore, ServerConfig, SupportedProtocolVersion,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::{
+        TcpListener, TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::Notify,
+    time::Instant,
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-use crate::tls;
+use crate::{known_hosts::tests::ecdsa, tls};
 
 pub(crate) const USER: &str = "contributor";
 pub(crate) const PASSWORD: &str = "correct horse";
@@ -489,4 +508,451 @@ impl HttpServer {
     pub(crate) fn hits(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
+}
+
+/// The key exchanges AWS Transfer offers in the end: ECDH over NIST P-256,
+/// and no curve25519.
+pub(crate) static AWS_KEX: &[kex::Name] = &[
+    kex::ECDH_SHA2_NISTP256,
+    kex::EXTENSION_SUPPORT_AS_SERVER,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+];
+
+/// How the test SFTP server behaves.
+#[derive(Clone)]
+pub(crate) struct SftpBehavior {
+    /// Its host keys. A client is shown the one of the kind it asks for first.
+    pub keys: Vec<PrivateKey>,
+    pub kex: &'static [kex::Name],
+    /// Waits this long before confirming each write.
+    pub write_pause: Option<Duration>,
+    /// Stops confirming writes, and reading, once a file has this many bytes.
+    pub stall_after: Option<usize>,
+    /// Drops the connection once a file has this many bytes.
+    pub cut_after: Option<usize>,
+    /// Answers writes with a failure once a file has this many bytes, as a
+    /// full disk would.
+    pub fail_after: Option<usize>,
+    /// Waits this long before confirming that a file is closed.
+    pub close_pause: Option<Duration>,
+    pub refuse_open: bool,
+    /// Ends a connection that has sent nothing for this long.
+    pub idle_limit: Option<Duration>,
+    /// Exchanges keys again each time it has taken in this many bytes.
+    pub rekey_after: Option<usize>,
+}
+
+impl Default for SftpBehavior {
+    fn default() -> SftpBehavior {
+        SftpBehavior {
+            keys: vec![ecdsa()],
+            kex: AWS_KEX,
+            write_pause: None,
+            stall_after: None,
+            cut_after: None,
+            fail_after: None,
+            close_pause: None,
+            refuse_open: false,
+            idle_limit: None,
+            rekey_after: None,
+        }
+    }
+}
+
+/// What the test SFTP server saw.
+#[derive(Default)]
+pub(crate) struct SftpState {
+    pub files: HashMap<String, Vec<u8>>,
+    /// The files whose close it confirmed: the ones it took as whole.
+    pub whole: Vec<String>,
+    /// The files still open when their connection ended, which AWS Transfer
+    /// keeps as they are (PARTIAL_CLOSE).
+    pub partial: Vec<String>,
+    /// Passwords tried.
+    pub logins: usize,
+    /// "open", "close" and "remove", each with its file.
+    pub requests: Vec<String>,
+}
+
+pub(crate) struct SftpServer {
+    pub port: u16,
+    state: Arc<Mutex<SftpState>>,
+}
+
+impl SftpServer {
+    pub(crate) async fn start(behavior: SftpBehavior) -> SftpServer {
+        let config = Arc::new(server::Config {
+            keys: behavior.keys.clone(),
+            preferred: Preferred {
+                kex: Cow::Borrowed(behavior.kex),
+                ..Preferred::DEFAULT
+            },
+            methods: MethodSet::from(&[MethodKind::Password][..]),
+            auth_rejection_time: Duration::ZERO,
+            inactivity_timeout: behavior.idle_limit,
+            limits: match behavior.rekey_after {
+                Some(bytes) => russh::Limits::new(1 << 30, bytes, Duration::from_secs(3600)),
+                None => russh::Limits::default(),
+            },
+            ..server::Config::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(SftpState::default()));
+        let shared = state.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let cut = Arc::new(Notify::new());
+                let ssh = Ssh {
+                    behavior: behavior.clone(),
+                    state: shared.clone(),
+                    cut: cut.clone(),
+                    channels: HashMap::new(),
+                };
+                let config = config.clone();
+                tokio::spawn(async move {
+                    let Ok((handle, session)) = server::start_stream(config, tcp, ssh).await else {
+                        return;
+                    };
+                    // Ending the session drops the connection, as a server
+                    // that goes away.
+                    tokio::select! {
+                        _ = session => {}
+                        () = cut.notified() => {}
+                    }
+                    drop(handle);
+                });
+            }
+        });
+        SftpServer { port, state }
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, SftpState> {
+        self.state.lock().unwrap()
+    }
+
+    /// Waits up to five seconds for the server to see something.
+    pub(crate) async fn saw(&self, what: impl Fn(&SftpState) -> bool) -> bool {
+        for _ in 0..500 {
+            if what(&self.state()) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
+struct Ssh {
+    behavior: SftpBehavior,
+    state: Arc<Mutex<SftpState>>,
+    cut: Arc<Notify>,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+}
+
+impl server::Handler for Ssh {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.state.lock().unwrap().logins += 1;
+        Ok(if user == USER && password == PASSWORD {
+            Auth::Accept
+        } else {
+            // As OpenSSH and AWS Transfer do: passwords may still be tried.
+            Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+                partial_success: false,
+            }
+        })
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.insert(channel.id(), channel);
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        match self.channels.remove(&id) {
+            Some(channel) if name == "sftp" => {
+                session.channel_success(id)?;
+                let files = Files {
+                    behavior: self.behavior.clone(),
+                    state: self.state.clone(),
+                    cut: self.cut.clone(),
+                    open: HashMap::new(),
+                    handles: 0,
+                };
+                russh_sftp::server::run(channel.into_stream(), files).await;
+            }
+            _ => session.channel_failure(id)?,
+        }
+        Ok(())
+    }
+}
+
+enum Open {
+    File(String),
+    Folder { listed: bool },
+}
+
+/// The SFTP side of one connection, with the files in memory.
+struct Files {
+    behavior: SftpBehavior,
+    state: Arc<Mutex<SftpState>>,
+    cut: Arc<Notify>,
+    open: HashMap<String, Open>,
+    handles: u32,
+}
+
+impl Files {
+    fn state(&self) -> MutexGuard<'_, SftpState> {
+        self.state.lock().unwrap()
+    }
+
+    fn add(&mut self, open: Open) -> String {
+        self.handles += 1;
+        let handle = format!("h{}", self.handles);
+        self.open.insert(handle.clone(), open);
+        handle
+    }
+
+    fn file(&self, handle: &SftpHandle) -> Option<String> {
+        match self.open.get(&handle_key(handle)) {
+            Some(Open::File(name)) => Some(name.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn handle_key(handle: &SftpHandle) -> String {
+    String::from_utf8_lossy(handle.as_bytes()).into_owned()
+}
+
+fn ok(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: "Ok".to_owned(),
+        language_tag: "en-US".to_owned(),
+    }
+}
+
+/// A connection that ends with a file still open leaves that file as it is.
+impl Drop for Files {
+    fn drop(&mut self) {
+        let names: Vec<String> = self
+            .open
+            .drain()
+            .filter_map(|(_, open)| match open {
+                Open::File(name) => Some(name),
+                Open::Folder { .. } => None,
+            })
+            .collect();
+        self.state().partial.extend(names);
+    }
+}
+
+impl russh_sftp::server::Handler for Files {
+    type Error = StatusReply;
+
+    fn unimplemented(&self) -> StatusReply {
+        StatusCode::OpUnsupported.into()
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusReply> {
+        Ok(Version::new())
+    }
+
+    async fn realpath(&mut self, id: u32, _: String) -> Result<Name, StatusReply> {
+        Ok(Name {
+            id,
+            files: vec![File::dummy("/")],
+        })
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        filename: String,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusReply> {
+        self.state().requests.push(format!("open {filename}"));
+        if self.behavior.refuse_open {
+            return Err(StatusCode::PermissionDenied.with_message("Permission denied"));
+        }
+        if !flags.contains(OpenFlags::WRITE | OpenFlags::TRUNCATE) {
+            return Err(StatusCode::OpUnsupported.into());
+        }
+        self.state().files.insert(filename.clone(), Vec::new());
+        let handle = self.add(Open::File(filename));
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusReply> {
+        let Some(name) = self.file(&handle) else {
+            return Err(StatusCode::Failure.into());
+        };
+        let len = {
+            let mut state = self.state();
+            let file = state.files.entry(name.clone()).or_default();
+            let start = usize::try_from(offset).unwrap();
+            let end = start + data.len();
+            if file.len() < end {
+                file.resize(end, 0);
+            }
+            file[start..end].copy_from_slice(&data);
+            file.len()
+        };
+        if self.behavior.cut_after.is_some_and(|n| len >= n) {
+            self.open.remove(&handle_key(&handle));
+            self.state().partial.push(name);
+            self.cut.notify_one();
+            std::future::pending::<()>().await;
+        }
+        if self.behavior.stall_after.is_some_and(|n| len >= n) {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+        if self.behavior.fail_after.is_some_and(|n| len >= n) {
+            return Err(StatusCode::Failure.with_message("No space left on device"));
+        }
+        if let Some(pause) = self.behavior.write_pause {
+            tokio::time::sleep(pause).await;
+        }
+        Ok(ok(id))
+    }
+
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusReply> {
+        match self.open.remove(&handle_key(&handle)) {
+            Some(Open::File(name)) => {
+                self.state().requests.push(format!("close {name}"));
+                if let Some(pause) = self.behavior.close_pause {
+                    tokio::time::sleep(pause).await;
+                }
+                self.state().whole.push(name);
+                Ok(ok(id))
+            }
+            Some(Open::Folder { .. }) => Ok(ok(id)),
+            None => Err(StatusCode::Failure.into()),
+        }
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, StatusReply> {
+        let mut state = self.state();
+        state.requests.push(format!("remove {filename}"));
+        match state.files.remove(&filename) {
+            Some(_) => Ok(ok(id)),
+            None => Err(StatusCode::NoSuchFile.into()),
+        }
+    }
+
+    async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, StatusReply> {
+        match self.state().files.get(&path) {
+            Some(file) => Ok(Attrs {
+                id,
+                attrs: FileAttributes {
+                    size: Some(file.len() as u64),
+                    ..FileAttributes::default()
+                },
+            }),
+            None => Err(StatusCode::NoSuchFile.into()),
+        }
+    }
+
+    async fn opendir(&mut self, id: u32, _: String) -> Result<Handle, StatusReply> {
+        let handle = self.add(Open::Folder { listed: false });
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusReply> {
+        let names: Vec<String> = self.state().files.keys().cloned().collect();
+        match self.open.get_mut(&handle_key(&handle)) {
+            Some(Open::Folder { listed }) if !*listed => {
+                *listed = true;
+                let files = [".".to_owned(), "..".to_owned()]
+                    .into_iter()
+                    .chain(names)
+                    .map(File::dummy)
+                    .collect();
+                Ok(Name { id, files })
+            }
+            Some(Open::Folder { .. }) => Err(StatusCode::Eof.into()),
+            _ => Err(StatusCode::Failure.into()),
+        }
+    }
+}
+
+/// A TCP proxy that holds what the server sends for `delay` before passing it
+/// on, as a long way to the server would: every reply comes a round trip
+/// after its request.
+pub(crate) struct Delay {
+    pub port: u16,
+}
+
+impl Delay {
+    pub(crate) async fn start(target: u16, delay: Duration) -> Delay {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let Ok(server) = TcpStream::connect(("127.0.0.1", target)).await else {
+                    continue;
+                };
+                let (mut from_client, to_client) = client.into_split();
+                let (from_server, mut to_server) = server.into_split();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut from_client, &mut to_server).await;
+                    let _ = to_server.shutdown().await;
+                });
+                tokio::spawn(delayed(from_server, to_client, delay));
+            }
+        });
+        Delay { port }
+    }
+}
+
+async fn delayed(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, delay: Duration) {
+    let (queue, mut due) = tokio::sync::mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+    let reader = tokio::spawn(async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            if queue
+                .send((Instant::now() + delay, buf[..n].to_vec()))
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    while let Some((when, bytes)) = due.recv().await {
+        tokio::time::sleep_until(when).await;
+        if to.write_all(&bytes).await.is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown().await;
+    reader.abort();
 }
