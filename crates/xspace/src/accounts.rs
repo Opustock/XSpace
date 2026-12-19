@@ -3,24 +3,35 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! Agency accounts: the username and server in the settings file, the password
-//! in the system's credential store. Shared by `/accounts` and `xspace accounts`.
+//! in the system's credential store, and trying one by logging in. Shared by
+//! `/accounts` and `xspace accounts`.
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::{
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use ratatui::crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal,
 };
+use serde_json::{Value, json};
 use xspace_core::{
     config::{self, Account},
     credentials::{self, Store},
+    paths,
 };
-use xspace_upload::agency::{self, AGENCIES, Agency};
+use xspace_upload::{
+    agency::{self, AGENCIES, Agency},
+    check::{self, Checked, Failed, Running, Target},
+    known_hosts, sftp,
+};
 
 use crate::{
     context::{Ctx, PasswordState},
     output::{Output, Tone, out},
-    ui,
+    reasons, ui,
 };
 
 /// Why an account wasn't saved or removed.
@@ -56,12 +67,18 @@ pub enum Saved {
     ThisSession(String),
 }
 
-/// The account's server as `host:port`.
-pub fn server_text(agency: &Agency, account: Option<&Account>) -> String {
+/// The account's server: its own host and port, or the agency's.
+fn server(agency: &Agency, account: Option<&Account>) -> (String, u16) {
     let host = account
         .and_then(|a| a.host.as_deref())
         .unwrap_or(agency.host);
     let port = account.and_then(|a| a.port).unwrap_or(agency.port);
+    (host.to_string(), port)
+}
+
+/// The account's server as `host:port`.
+pub fn server_text(agency: &Agency, account: Option<&Account>) -> String {
+    let (host, port) = server(agency, account);
     format!("{host}:{port}")
 }
 
@@ -262,6 +279,255 @@ pub fn saved_text(ctx: &Ctx, agency: &Agency, saved: &Saved) -> Output {
     }
 }
 
+/// Trying an account, under way: logging in and reading the login folder,
+/// on a thread of its own. Dropping it stops the check.
+pub struct Test {
+    place: Place,
+    started: Instant,
+    running: Running,
+}
+
+/// Where a test logs in, for what it says afterwards.
+struct Place {
+    agency: &'static Agency,
+    host: String,
+    port: u16,
+    known_hosts: PathBuf,
+}
+
+impl Place {
+    fn server(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+}
+
+/// Starts trying an agency's account. When it can't start, what to say and
+/// the exit code for the command line.
+pub fn start_test(ctx: &mut Ctx, agency: &'static Agency) -> Result<Test, (Output, u8)> {
+    let Some(account) = account(ctx, agency).cloned() else {
+        let text = ctx.msgs.fmt(
+            "accounts.cli.test_not_set",
+            &[("agency", agency.name), ("id", agency.id)],
+        );
+        return Err((vec![out(Tone::Fail, text)], 2));
+    };
+    let password = match ctx.password(agency.id, &account.username) {
+        Ok(Some(password)) => password,
+        Ok(None) => {
+            let text = ctx.msgs.fmt(
+                "accounts.cli.test_no_password",
+                &[("agency", agency.name), ("id", agency.id)],
+            );
+            return Err((vec![out(Tone::Fail, text)], 2));
+        }
+        Err(error) => {
+            let text = ctx.msgs.fmt(
+                "accounts.error.read",
+                &[("store", credentials::store_name()), ("error", &error)],
+            );
+            return Err((vec![out(Tone::Fail, text)], 1));
+        }
+    };
+    let Some(trust) = ctx.trust() else {
+        return Err((vec![out(Tone::Fail, ctx.msgs.get("settings.no_folder"))], 1));
+    };
+    let (host, port) = server(agency, Some(&account));
+    let place = Place {
+        agency,
+        host: host.clone(),
+        port,
+        known_hosts: trust.known_hosts().path().to_path_buf(),
+    };
+    let running = check::start(
+        trust,
+        Target {
+            protocol: agency.protocol,
+            host,
+            port,
+            username: account.username,
+            password,
+        },
+    );
+    Ok(Test {
+        place,
+        started: Instant::now(),
+        running,
+    })
+}
+
+impl Test {
+    /// The server as `host:port`.
+    pub fn server(&self) -> String {
+        self.place.server()
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// What came of it, once it's over, in words and logged. True when the
+    /// account works.
+    pub fn finished(&self, ctx: &Ctx) -> Option<(Output, bool)> {
+        let outcome = self.running.outcome()?;
+        Some(report(ctx, &self.place, self.elapsed(), outcome))
+    }
+
+    /// Waits until it's over.
+    pub fn wait(&self, ctx: &Ctx) -> (Output, bool) {
+        let outcome = self.running.wait();
+        report(ctx, &self.place, self.elapsed(), outcome)
+    }
+
+    /// Says it was stopped, and logs that. Dropping it is what stops it and
+    /// closes its connection.
+    pub fn stopped(&self, ctx: &Ctx) -> Output {
+        let agency = self.place.agency;
+        ctx.log.event(
+            "login_test",
+            &[
+                ("agency", json!(agency.id)),
+                ("reason", json!("stopped")),
+                ("dur_ms", json!(millis(self.elapsed()))),
+            ],
+        );
+        vec![out(
+            Tone::Dim,
+            ctx.msgs
+                .fmt("accounts.test.stopped", &[("agency", agency.name)]),
+        )]
+    }
+}
+
+/// What a login test came to, in words, and logged with codes and numbers
+/// only. `waited` is how long it took when it failed. True when the account
+/// works.
+fn report(
+    ctx: &Ctx,
+    place: &Place,
+    waited: Duration,
+    outcome: Result<Checked, Failed>,
+) -> (Output, bool) {
+    let m = &ctx.msgs;
+    let agency = place.agency;
+    let record = paths::display(&place.known_hosts);
+    let mut fields: Vec<(&str, Value)> = vec![("agency", json!(agency.id))];
+    let mut o = Vec::new();
+    // Lines under the first one, with what more is known.
+    let mut more = Vec::new();
+    let (ok, host_key) = match outcome {
+        Ok(checked) => {
+            fields.push(("reason", json!("ok")));
+            fields.push(("dur_ms", json!(millis(checked.took))));
+            if let Some(tls) = checked.tls {
+                fields.push(("tls", json!(tls.as_str())));
+            }
+            let time = seconds(ctx, checked.took);
+            o.push(out(
+                Tone::Ok,
+                m.fmt(
+                    "accounts.test.ok",
+                    &[("agency", agency.name), ("time", &time)],
+                ),
+            ));
+            (true, checked.host_key)
+        }
+        Err(failed) => {
+            let error = &failed.error;
+            let stage = if failed.logged_in { "folder" } else { "login" };
+            fields.push(("stage", json!(stage)));
+            fields.push(("reason", json!(error.reason())));
+            if let Some(code) = error.code() {
+                fields.push(("code", json!(code)));
+            }
+            fields.push(("dur_ms", json!(millis(waited))));
+            let key = if failed.logged_in {
+                "accounts.test.folder_failed"
+            } else {
+                "accounts.test.failed"
+            };
+            let reason = reasons::clause(ctx, error, failed.logged_in);
+            o.push(out(
+                Tone::Fail,
+                m.fmt(key, &[("agency", agency.name), ("reason", &reason)]),
+            ));
+            more.extend(reasons::detail(error));
+            match error {
+                check::Error::Sftp(sftp::Error::HostKeyChanged { shown, recorded }) => {
+                    more.push(match recorded {
+                        Some(recorded) => m.fmt(
+                            "accounts.test.key_changed",
+                            &[("shown", shown), ("recorded", recorded)],
+                        ),
+                        None => m.fmt("accounts.test.key_unreadable", &[("shown", shown)]),
+                    });
+                    more.push(m.fmt(
+                        "accounts.test.key_fix",
+                        &[
+                            ("agency", agency.name),
+                            ("name", &known_hosts::entry_name(&place.host, place.port)),
+                            ("path", &record),
+                        ],
+                    ));
+                }
+                check::Error::Sftp(sftp::Error::KnownHosts(_)) => {
+                    more.push(m.fmt("accounts.test.record", &[("path", &record)]));
+                }
+                _ => {}
+            }
+            (false, failed.host_key)
+        }
+    };
+    // A key recorded now is told also when the login failed after it: the
+    // next try finds it on record and says nothing.
+    if let Some(key) = host_key.filter(|key| key.learned) {
+        let shown = format!("{} {}", key.algorithm, key.fingerprint);
+        more.push(m.fmt(
+            "accounts.test.key_learned",
+            &[
+                ("server", &place.server()),
+                ("key", &shown),
+                ("path", &record),
+            ],
+        ));
+    }
+    o.extend(
+        more.into_iter()
+            .map(|line| out(Tone::Dim, format!("  {line}"))),
+    );
+    ctx.log.event("login_test", &fields);
+    (o, ok)
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A duration as "1.4 s", in the language's numbers.
+fn seconds(ctx: &Ctx, d: Duration) -> String {
+    format!("{} s", ctx.msgs.decimal(d.as_secs_f64(), 1))
+}
+
+/// `xspace accounts test <agency>`: logs in, reads the login folder and
+/// changes nothing. `say` shows the line that's printed while it waits.
+pub fn test_command(ctx: &mut Ctx, id: &str, say: impl FnOnce(&Output)) -> (Output, u8) {
+    let Some(agency) = agency::find(id) else {
+        return (vec![unknown_agency(ctx, id)], 2);
+    };
+    let test = match start_test(ctx, agency) {
+        Ok(test) => test,
+        Err(not_started) => return not_started,
+    };
+    say(&vec![out(
+        Tone::Dim,
+        ctx.msgs.fmt(
+            "accounts.test.start",
+            &[("agency", agency.name), ("server", &test.server())],
+        ),
+    )]);
+    let (o, ok) = test.wait(ctx);
+    (o, u8::from(!ok))
+}
+
 /// `xspace accounts`: every agency and its account.
 pub fn list(ctx: &Ctx) -> Output {
     let m = &ctx.msgs;
@@ -460,6 +726,7 @@ mod tests {
     use super::*;
     use crate::ui::tests::TempDir;
     use xspace_core::credentials::{MemoryStore, NoStore, Store};
+    use xspace_upload::ftps;
 
     fn ctx(t: &TempDir) -> Ctx {
         let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
@@ -709,6 +976,157 @@ mod tests {
         assert!(c.config.accounts.is_empty());
         let file = std::fs::read_to_string(xspace_core::paths::config_file(&t.0)).unwrap();
         assert!(!file.contains("vecteezy"), "{file}");
+    }
+
+    fn place(id: &str, host: &str, port: u16) -> Place {
+        Place {
+            agency: agency(id),
+            host: host.into(),
+            port,
+            known_hosts: PathBuf::from("/srv/xspace/known_hosts"),
+        }
+    }
+
+    fn plain(o: &Output) -> Vec<String> {
+        o.iter().map(|l| l.plain()).collect()
+    }
+
+    /// The log's lines for login tests.
+    fn logged(t: &TempDir) -> Vec<serde_json::Map<String, Value>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(paths::logs_dir(&t.0)).unwrap() {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            for line in text.lines() {
+                let Value::Object(line) = serde_json::from_str(line).unwrap() else {
+                    panic!("{line}");
+                };
+                if line["event"] == "login_test" {
+                    found.push(line);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_working_account_says_how_long_and_which_key_was_recorded() {
+        let t = TempDir::new();
+        let c = ctx(&t);
+        let checked = Checked {
+            took: Duration::from_millis(1430),
+            entries: 3,
+            tls: None,
+            host_key: Some(sftp::HostKey {
+                algorithm: "ssh-rsa".into(),
+                fingerprint: "SHA256:abc".into(),
+                learned: true,
+            }),
+        };
+        let place = place("vecteezy", "content-ftp.eezy.com", 22);
+        let (o, ok) = report(&c, &place, Duration::ZERO, Ok(checked));
+        assert!(ok);
+        assert_eq!(
+            plain(&o),
+            [
+                "✓ Logged in to Vecteezy in 1.4 s, and its folder could be read. Nothing on the \
+                 server was changed.",
+                "  First connection to content-ftp.eezy.com:22: its key, ssh-rsa SHA256:abc, is now \
+                 on record in /srv/xspace/known_hosts.",
+            ]
+        );
+        let line = &logged(&t)[0];
+        assert_eq!(line["agency"], "vecteezy");
+        assert_eq!(line["reason"], "ok");
+        assert_eq!(line["dur_ms"], 1430);
+    }
+
+    #[test]
+    fn a_changed_host_key_shows_both_keys_and_where_the_record_is() {
+        let t = TempDir::new();
+        let c = ctx(&t);
+        let failed = Failed {
+            logged_in: false,
+            host_key: None,
+            error: check::Error::Sftp(sftp::Error::HostKeyChanged {
+                shown: "SHA256:new".into(),
+                recorded: Some("SHA256:old".into()),
+            }),
+        };
+        let place = place("adobe", "sftp.contributor.adobestock.com", 22);
+        let (o, ok) = report(&c, &place, Duration::from_millis(900), Err(failed));
+        assert!(!ok);
+        assert_eq!(
+            plain(&o),
+            [
+                "✗ Couldn't log in to Adobe Stock: the server's key isn't the one on record, so \
+                 nothing was sent, not even the password.",
+                "  Key shown: SHA256:new. Key on record: SHA256:old.",
+                "  Someone may be in between. If Adobe Stock has changed its key, remove the line \
+                 for sftp.contributor.adobestock.com from /srv/xspace/known_hosts, then try again.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_recorded_before_a_refused_login_is_told() {
+        let t = TempDir::new();
+        let c = ctx(&t);
+        let failed = Failed {
+            logged_in: false,
+            host_key: Some(sftp::HostKey {
+                algorithm: "ssh-rsa".into(),
+                fingerprint: "SHA256:abc".into(),
+                learned: true,
+            }),
+            error: check::Error::Sftp(sftp::Error::Login("publickey,password".into())),
+        };
+        let place = place("vecteezy", "content-ftp.eezy.com", 22);
+        let (o, _) = report(&c, &place, Duration::from_secs(1), Err(failed));
+        assert_eq!(
+            plain(&o),
+            [
+                "✗ Couldn't log in to Vecteezy: the username or password was refused.",
+                "  First connection to content-ftp.eezy.com:22: its key, ssh-rsa SHA256:abc, is now \
+                 on record in /srv/xspace/known_hosts.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_read_says_the_login_went_through() {
+        let t = TempDir::new();
+        let mut c = Ctx::new(Some(t.0.clone()), Some("id_ID".into()), None);
+        c.store = Box::new(MemoryStore::default());
+        let failed = Failed {
+            logged_in: true,
+            host_key: None,
+            error: check::Error::Ftps(ftps::Error::Refused(ftps::Reply {
+                code: 550,
+                text: "No listing for someone".into(),
+            })),
+        };
+        let place = place("shutterstock", "ftps.shutterstock.com", 21);
+        let (o, ok) = report(&c, &place, Duration::from_millis(2100), Err(failed));
+        assert!(!ok);
+        assert_eq!(
+            plain(&o),
+            [
+                "✗ Berhasil login ke Shutterstock, tapi foldernya tidak bisa dibaca: server \
+                 menolak permintaan.",
+                "  550 No listing for someone",
+            ]
+        );
+        // Codes and numbers only: the server's words can hold names.
+        let line = &logged(&t)[0];
+        assert_eq!(line["stage"], "folder");
+        assert_eq!(line["reason"], "refused");
+        assert_eq!(line["code"], 550);
+        assert_eq!(line["dur_ms"], 2100);
+        let text = Value::Object(line.clone()).to_string();
+        assert!(
+            !text.contains("someone") && !text.contains("ftps."),
+            "{text}"
+        );
     }
 
     #[test]

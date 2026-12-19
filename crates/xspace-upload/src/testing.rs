@@ -172,6 +172,10 @@ pub(crate) struct Behavior {
     /// Sends a line in the clear right after its reply to AUTH TLS.
     pub inject: bool,
     pub refuse_list: bool,
+    /// Refuses PROT P, which comes right after the login.
+    pub refuse_prot: bool,
+    /// Never answers QUIT.
+    pub ignore_quit: bool,
     /// "120" lines sent before the greeting.
     pub wait_lines: usize,
 }
@@ -192,6 +196,8 @@ impl Default for Behavior {
             silent: false,
             inject: false,
             refuse_list: false,
+            refuse_prot: false,
+            ignore_quit: false,
             wait_lines: 0,
         }
     }
@@ -307,6 +313,7 @@ impl Session {
                 }
                 "PASS" if user && arg == PASSWORD => "230 Logged in".to_owned(),
                 "PASS" => "530 Login incorrect".to_owned(),
+                "PROT" if self.behavior.refuse_prot => "534 Not here".to_owned(),
                 "PBSZ" | "PROT" | "TYPE" | "NOOP" => "200 OK".to_owned(),
                 "PWD" => "257 \"/\" is the current folder".to_owned(),
                 "EPSV" if self.behavior.epsv => {
@@ -340,6 +347,10 @@ impl Session {
                 },
                 "LIST" if self.behavior.refuse_list => "550 No listing here".to_owned(),
                 "LIST" => self.list(&mut control, passive.take()).await?,
+                "QUIT" if self.behavior.ignore_quit => {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    return Ok(());
+                }
                 "QUIT" => return control.write_all(b"221 Bye\r\n").await,
                 _ => "502 Not here".to_owned(),
             };
@@ -536,6 +547,8 @@ pub(crate) struct SftpBehavior {
     /// Waits this long before confirming that a file is closed.
     pub close_pause: Option<Duration>,
     pub refuse_open: bool,
+    /// Takes the login, then refuses to start SFTP.
+    pub refuse_sftp: bool,
     /// Ends a connection that has sent nothing for this long.
     pub idle_limit: Option<Duration>,
     /// Exchanges keys again each time it has taken in this many bytes.
@@ -553,6 +566,7 @@ impl Default for SftpBehavior {
             fail_after: None,
             close_pause: None,
             refuse_open: false,
+            refuse_sftp: false,
             idle_limit: None,
             rekey_after: None,
         }
@@ -684,7 +698,7 @@ impl server::Handler for Ssh {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         match self.channels.remove(&id) {
-            Some(channel) if name == "sftp" => {
+            Some(channel) if name == "sftp" && !self.behavior.refuse_sftp => {
                 session.channel_success(id)?;
                 let files = Files {
                     behavior: self.behavior.clone(),

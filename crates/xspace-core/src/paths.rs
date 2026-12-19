@@ -35,6 +35,11 @@ pub fn crash_dir(dir: &Path) -> PathBuf {
     dir.join("crash")
 }
 
+/// XSpace's record of the SSH host keys of the servers it has connected to.
+pub fn known_hosts_file(dir: &Path) -> PathBuf {
+    dir.join("known_hosts")
+}
+
 /// A path as XSpace shows it, with the home folder written as `~`, so the
 /// account's name stays off screenshots and bug reports.
 pub fn display(path: &Path) -> String {

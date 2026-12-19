@@ -17,9 +17,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{paths, time};
 
-/// The fields a log line may carry.
+/// The fields a log line may carry. `reason` is a fixed code and `code` a
+/// server's reply or status code, never the server's text, which can hold
+/// names.
 pub const FIELDS: &[&str] = &[
     "v", "at", "event", "session", "cmd", "rc", "dur_ms", "version", "os", "arch", "lang", "lvl",
+    "agency", "stage", "reason", "code", "tls",
 ];
 
 /// Log files older than this many months are removed when a session starts.

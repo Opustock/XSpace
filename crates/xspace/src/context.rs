@@ -3,9 +3,10 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! What a run of XSpace knows: its folder, its settings, the language it
-//! speaks, its log, and where agency passwords are.
+//! speaks, its log, where agency passwords are, and what its connections
+//! trust.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use xspace_core::{
     config::{self, Config, LanguageSetting, LoadStatus},
@@ -14,6 +15,7 @@ use xspace_core::{
     log::Log,
     paths,
 };
+use xspace_upload::check::Trust;
 
 pub struct Ctx {
     /// XSpace's folder, or None when the system has none.
@@ -30,6 +32,8 @@ pub struct Ctx {
     pub store: Box<dyn Store>,
     /// Passwords kept for this session only, when the system has no store.
     pub session: MemoryStore,
+    /// Made the first time a connection needs it; see `trust`.
+    trust: Option<Arc<Trust>>,
 }
 
 /// Where an account's password is.
@@ -72,6 +76,7 @@ impl Ctx {
             log,
             store: Box::new(MemoryStore::default()),
             session: MemoryStore::default(),
+            trust: None,
         }
     }
 
@@ -88,6 +93,31 @@ impl Ctx {
             Err(error) => PasswordState::Unreachable(error),
             _ => PasswordState::Missing,
         }
+    }
+
+    /// An account's password: the saved one, else the one kept for this
+    /// session. The error is the store's message.
+    pub fn password(&self, agency: &str, username: &str) -> Result<Option<String>, String> {
+        let key = credentials::account_key(agency, username);
+        let stored = self.store.get(&key);
+        if let Ok(Some(password)) = stored {
+            return Ok(Some(password));
+        }
+        if let Ok(Some(password)) = self.session.get(&key) {
+            return Ok(Some(password));
+        }
+        stored
+    }
+
+    /// What the connections of this run trust, made the first time one needs
+    /// it, with the record of host keys in XSpace's folder. None without a
+    /// folder.
+    pub fn trust(&mut self) -> Option<Arc<Trust>> {
+        if self.trust.is_none() {
+            let dir = self.dir.as_ref()?;
+            self.trust = Some(Arc::new(Trust::new(paths::known_hosts_file(dir))));
+        }
+        self.trust.clone()
     }
 
     /// The language setting in effect: `--lang` if given, else the saved one.

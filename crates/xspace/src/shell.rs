@@ -389,13 +389,24 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
             Some(view) => term.draw(|frame| view.draw(frame, &styles))?,
             None => term.draw(|frame| render(frame, &state, ctx, color))?,
         };
-        // Wake up now and then only to let the "press Ctrl+C again" hint expire.
+        // Wake up now and then to let the "press Ctrl+C again" hint expire,
+        // and to follow a dialog that waits on the network.
         while !event::poll(Duration::from_millis(250))? {
             if armed && !state.exit_armed() {
                 break;
             }
+            if dialog.as_ref().is_some_and(Dialog::busy) {
+                break;
+            }
         }
         armed = state.exit_armed();
+        if let Some(open) = dialog.as_mut() {
+            let step = open.tick(ctx);
+            if step.close {
+                dialog = None;
+            }
+            show(&mut term, &step.print, color)?;
+        }
         if !event::poll(Duration::ZERO)? {
             continue;
         }

@@ -23,7 +23,7 @@ use tokio::{
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    net::{self, DialError, Login, dial, open},
+    net::{self, DialError, Login, Reached, dial, open},
     tls::{MissingIssuer, Tls},
 };
 
@@ -219,14 +219,20 @@ impl Client {
     /// Connects, switches to TLS and logs in. The password goes out only over
     /// TLS, after the server's certificate has been verified.
     pub async fn connect(tls: &Tls, login: &Login<'_>, options: Options) -> Result<Client, Error> {
+        Client::open(tls, login, options, &mut Reached::default()).await
+    }
+
+    /// `connect`, noting in `reached` when the server takes the login.
+    pub(crate) async fn open(
+        tls: &Tls,
+        login: &Login<'_>,
+        options: Options,
+        reached: &mut Reached,
+    ) -> Result<Client, Error> {
         check_argument(login.username)?;
         check_argument(login.password)?;
-        let name = ServerName::try_from(login.host.to_owned()).map_err(|_| {
-            Error::Connect(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a host name",
-            ))
-        })?;
+        let name = ServerName::try_from(login.host.to_owned())
+            .map_err(|_| Error::Connect(io::ErrorKind::InvalidInput.into()))?;
         let mut completed = false;
         let (stream, peer, config) = loop {
             let tcp = greet(login, options).await?;
@@ -266,6 +272,8 @@ impl Client {
             data_resumed: 0,
         };
         client.log_in(login.username, login.password).await?;
+        reached.logged_in = true;
+        client.protect().await?;
         Ok(client)
     }
 
@@ -275,10 +283,14 @@ impl Client {
             reply = self.command(&format!("PASS {password}")).await?;
         }
         match reply.code {
-            230 | 202 => {}
-            530 => return Err(Error::Login(reply)),
-            _ => return Err(Error::Refused(reply)),
+            230 | 202 => Ok(()),
+            530 => Err(Error::Login(reply)),
+            _ => Err(Error::Refused(reply)),
         }
+    }
+
+    /// Data connections under TLS too, and files sent as they are.
+    async fn protect(&mut self) -> Result<(), Error> {
         for line in ["PBSZ 0", "PROT P", "TYPE I"] {
             self.expect(line, 200).await?;
         }

@@ -9,6 +9,8 @@ use std::{fmt, io, net::SocketAddr, time::Duration};
 
 use tokio::{net::TcpStream, time::timeout};
 
+use crate::sftp::HostKey;
+
 /// TCP keepalive, as curl and OpenSSH keep it on: a connection may sit idle
 /// while a long file goes out on another, or while the server takes in a
 /// big one, and a NAT may drop it meanwhile.
@@ -32,6 +34,16 @@ impl fmt::Debug for Login<'_> {
             .field("username", &self.username)
             .finish_non_exhaustive()
     }
+}
+
+/// How far opening a connection got, so that a failure after the login can
+/// be told from a refused one, also when the attempt is cut short.
+#[derive(Debug, Default)]
+pub(crate) struct Reached {
+    /// The server took the username and password.
+    pub(crate) logged_in: bool,
+    /// The host key of an SFTP server, once the record trusts it.
+    pub(crate) host_key: Option<HostKey>,
 }
 
 /// Why no connection could be opened.

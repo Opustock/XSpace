@@ -10,6 +10,7 @@ mod commands;
 mod context;
 mod dialog;
 mod output;
+mod reasons;
 mod settings_ui;
 mod shell;
 mod ui;
@@ -49,7 +50,7 @@ enum Command {
     Doctor,
     /// Show the settings, or change one: xspace settings language auto|en|id
     Settings { args: Vec<String> },
-    /// List the agency accounts, or add or remove one
+    /// List the agency accounts, or add, remove or try one
     Accounts {
         #[command(subcommand)]
         action: Option<AccountsAction>,
@@ -88,6 +89,11 @@ enum AccountsAction {
     },
     /// Remove an agency's account and its password
     Remove { agency: String },
+    /// Log in to an agency and read the login folder, changing nothing
+    Test {
+        /// adobe, dreamstime, shutterstock or vecteezy
+        agency: String,
+    },
 }
 
 fn parse_lang(value: &str) -> Result<LanguageSetting, String> {
@@ -146,6 +152,9 @@ fn main() -> ExitCode {
                 Some(AccountsAction::Remove { agency }) => {
                     accounts::remove_command(&mut ctx, &agency)
                 }
+                Some(AccountsAction::Test { agency }) => {
+                    accounts::test_command(&mut ctx, &agency, |said| output::print(said, color))
+                }
             };
             output::print(&out, color);
             rc
@@ -190,25 +199,32 @@ fn main() -> ExitCode {
     ExitCode::from(rc)
 }
 
-/// On a crash: give the terminal back, save a report, then print the panic as usual.
+/// On a crash: give the terminal back, save a report, then print the panic as
+/// usual. A panic on another thread, such as a login test's, is only saved:
+/// the shell is still running, and printing would land over it.
 fn install_panic_hook(ctx: &Ctx) {
     let dir = ctx.dir.clone();
     let session = ctx.log.session().to_string();
+    let main = std::thread::current().id();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        shell::restore();
-        if let Some(dir) = &dir {
+        let on_main = std::thread::current().id() == main;
+        if on_main {
+            shell::restore();
+        }
+        let saved = dir.as_deref().and_then(|dir| {
             let location = info.location().map(ToString::to_string).unwrap_or_default();
-            if let Some(path) =
-                log::save_crash_report(dir, &session, &panic_message(info), &location)
-            {
+            log::save_crash_report(dir, &session, &panic_message(info), &location)
+        });
+        if on_main {
+            if let Some(path) = saved {
                 eprintln!(
                     "XSpace stopped unexpectedly. A report was saved to {}",
                     paths::display(&path)
                 );
             }
+            previous(info);
         }
-        previous(info);
     }));
 }
 

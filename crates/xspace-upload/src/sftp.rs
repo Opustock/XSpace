@@ -41,7 +41,7 @@ use tokio::{
 
 use crate::{
     known_hosts::{KnownHosts, Verdict, fingerprint},
-    net::{self, DialError, Login, dial},
+    net::{self, DialError, Login, Reached, dial},
 };
 
 /// The data in one write: what OpenSSH's sftp sends, and what every server
@@ -165,6 +165,8 @@ pub enum Error {
     /// The username or password was refused. The login methods the server
     /// takes, for the screen.
     Login(String),
+    /// The server took the login, and won't start SFTP for it.
+    NoSftp,
     /// The server refused a request.
     Refused(Status),
     /// The server didn't take the file: a write or its close failed.
@@ -195,6 +197,7 @@ impl Error {
             Error::HostKeyChanged { .. } => "host_key_changed",
             Error::KnownHosts(_) => "known_hosts",
             Error::Login(_) => "login",
+            Error::NoSftp => "no_sftp",
             Error::Refused(_) => "refused",
             Error::Transfer(_) => "transfer",
             Error::Unconfirmed => "unconfirmed",
@@ -267,6 +270,17 @@ impl Client {
         login: &Login<'_>,
         options: Options,
     ) -> Result<Client, Error> {
+        Client::open(known, login, options, &mut Reached::default()).await
+    }
+
+    /// `connect`, noting in `reached` the host key once the record trusts it,
+    /// and when the server takes the login.
+    pub(crate) async fn open(
+        known: &KnownHosts,
+        login: &Login<'_>,
+        options: Options,
+        reached: &mut Reached,
+    ) -> Result<Client, Error> {
         check_argument(login.username)?;
         check_argument(login.password)?;
         let (tcp, cutter) = cuttable(dial(login.host, login.port, options.connect).await?);
@@ -287,23 +301,27 @@ impl Client {
             keepalive_interval: Some(KEEPALIVE),
             ..client::Config::default()
         });
-        let mut ssh =
-            match timeout(options.reply, client::connect_stream(config, tcp, checker)).await {
-                Err(_) => return Err(Error::Timeout),
-                Ok(Err(err)) => return Err(refused_handshake(err, &seen)),
-                Ok(Ok(ssh)) => ssh,
-            };
-        let host_key = match take(&seen) {
-            Some(Seen::Key {
-                key,
-                verdict: Ok(verdict),
-            }) => HostKey {
+        let handshake = timeout(options.reply, client::connect_stream(config, tcp, checker)).await;
+        let seen = take(&seen);
+        // A key the record trusts, and may have just taken in, also when the
+        // handshake failed after the check.
+        if let Some(Seen::Key {
+            key,
+            verdict: Ok(verdict @ (Verdict::Known | Verdict::Learned)),
+        }) = &seen
+        {
+            reached.host_key = Some(HostKey {
                 algorithm: key.algorithm().to_string(),
-                fingerprint: fingerprint(&key),
-                learned: verdict == Verdict::Learned,
-            },
-            _ => return Err(Error::Protocol),
+                fingerprint: fingerprint(key),
+                learned: *verdict == Verdict::Learned,
+            });
+        }
+        let mut ssh = match handshake {
+            Err(_) => return Err(Error::Timeout),
+            Ok(Err(err)) => return Err(refused_handshake(err, seen)),
+            Ok(Ok(ssh)) => ssh,
         };
+        let host_key = reached.host_key.clone().ok_or(Error::Protocol)?;
         let auth = timeout(
             options.reply,
             ssh.authenticate_password(login.username, login.password),
@@ -312,7 +330,7 @@ impl Client {
         match auth {
             Err(_) => return Err(Error::Timeout),
             Ok(Err(err)) => return Err(ssh_error(err)),
-            Ok(Ok(AuthResult::Success)) => {}
+            Ok(Ok(AuthResult::Success)) => reached.logged_in = true,
             Ok(Ok(AuthResult::Failure {
                 remaining_methods, ..
             })) => return Err(Error::Login(methods(&remaining_methods))),
@@ -588,10 +606,10 @@ async fn start_sftp(ssh: &Handle<Checker>, options: &Options) -> Result<RawSftpS
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => break,
-            // The login has no SFTP.
-            Some(ChannelMsg::Failure) => return Err(Error::Protocol),
+            Some(ChannelMsg::Failure) => return Err(Error::NoSftp),
+            // The libraries have no words for this one.
             Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
-                return Err(Error::Network("the channel closed".to_owned()));
+                return Err(Error::Network(String::new()));
             }
             Some(_) => {}
         }
@@ -678,8 +696,8 @@ fn take(seen: &Mutex<Option<Seen>>) -> Option<Seen> {
 
 /// Why the handshake failed: what the check of the host key found, if it
 /// refused the key, or else russh's reason.
-fn refused_handshake(err: russh::Error, seen: &Mutex<Option<Seen>>) -> Error {
-    match take(seen) {
+fn refused_handshake(err: russh::Error, seen: Option<Seen>) -> Error {
+    match seen {
         Some(Seen::Key {
             key,
             verdict: Ok(Verdict::Changed { recorded }),
@@ -690,7 +708,8 @@ fn refused_handshake(err: russh::Error, seen: &Mutex<Option<Seen>>) -> Error {
         Some(Seen::Key {
             verdict: Err(e), ..
         }) => Error::KnownHosts(e),
-        Some(Seen::Certificate) => Error::Ssh("the server showed a certificate".to_owned()),
+        // XSpace asks for no certificates, and russh has no words for this.
+        Some(Seen::Certificate) => Error::Ssh(String::new()),
         _ => ssh_error(err),
     }
 }

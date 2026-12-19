@@ -401,6 +401,27 @@ fn an_empty_password_from_stdin_is_refused() {
 }
 
 #[test]
+fn accounts_test_needs_an_account() {
+    let t = TempDir::new();
+    let o = xspace(&t.0, &["accounts", "test", "vecteezy"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains(
+            "There's no Vecteezy account to try. Add one with xspace accounts add vecteezy."
+        ),
+        "{}",
+        stdout(&o)
+    );
+    let o = xspace(&t.0, &["accounts", "test", "pixta"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("There's no agency pixta"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
 fn accounts_remove_says_when_there_is_nothing_to_remove() {
     let t = TempDir::new();
     let o = xspace(&t.0, &["accounts", "remove", "dreamstime"]);

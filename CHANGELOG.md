@@ -14,3 +14,5 @@ All notable changes to XSpace are recorded here. The format follows
   get, and `/settings` opens as a panel.
 - `/accounts` and `xspace accounts` keep each agency's username and server in the settings, and its password in
   the system's credential store.
+- "Try logging in" in `/accounts`, and `xspace accounts test <agency>`, log in to the agency and read its folder
+  without changing anything.

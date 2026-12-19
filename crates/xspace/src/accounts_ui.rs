@@ -3,14 +3,17 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! `/accounts` in the shell: each agency with its account, a form to fill one
-//! in, and removing one after asking.
+//! in, trying one by logging in, and removing one after asking.
 
-use ratatui::{crossterm::event::KeyEvent, text::Line};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent},
+    text::Line,
+};
 use xspace_upload::agency::{AGENCIES, Agency};
 
 use crate::{
-    accounts,
-    context::Ctx,
+    accounts::{self, Test},
+    context::{Ctx, PasswordState},
     output::{Tone, out},
     ui::{self, Field, Form, FormKey, Item, Menu, Pick, Step, Styles, View},
 };
@@ -22,6 +25,7 @@ const SERVER: usize = 2;
 
 /// The menu for an agency that has an account, in order.
 const CHANGE: usize = 0;
+const TEST: usize = 1;
 const REMOVE: usize = 2;
 
 enum Screen {
@@ -29,6 +33,7 @@ enum Screen {
     Actions(usize, Menu),
     Edit(usize, Form),
     Remove(usize, Menu),
+    Testing(usize, Test),
 }
 
 pub struct AccountsPanel {
@@ -53,12 +58,39 @@ impl AccountsPanel {
         self.notice = None;
     }
 
+    /// Back to an agency's menu, on the line chosen last.
+    fn back_to_actions(&mut self, ctx: &Ctx, i: usize, chosen: usize) {
+        let mut menu = actions_menu(ctx, &AGENCIES[i]);
+        menu.selected = chosen;
+        self.screen = Screen::Actions(i, menu);
+    }
+
+    /// Waiting on the network, so the shell should draw again soon.
+    pub fn busy(&self) -> bool {
+        matches!(self.screen, Screen::Testing(..))
+    }
+
+    /// Picks up the outcome of a login test once it's there.
+    pub fn tick(&mut self, ctx: &Ctx) -> Step {
+        let Screen::Testing(i, test) = &self.screen else {
+            return Step::stay();
+        };
+        let i = *i;
+        match test.finished(ctx) {
+            Some((said, _)) => {
+                self.back_to_actions(ctx, i, TEST);
+                Step::print(said)
+            }
+            None => Step::stay(),
+        }
+    }
+
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> Step {
         match &mut self.screen {
             Screen::List => match self.list.on_key(key) {
                 Pick::Chose(i) => {
                     self.screen = if accounts::account(ctx, &AGENCIES[i]).is_some() {
-                        Screen::Actions(i, actions_menu(ctx))
+                        Screen::Actions(i, actions_menu(ctx, &AGENCIES[i]))
                     } else {
                         Screen::Edit(i, edit_form(ctx, &AGENCIES[i]))
                     };
@@ -74,6 +106,13 @@ impl AccountsPanel {
                         self.screen = Screen::Edit(i, edit_form(ctx, &AGENCIES[i]));
                         Step::stay()
                     }
+                    Pick::Chose(TEST) => match accounts::start_test(ctx, &AGENCIES[i]) {
+                        Ok(test) => {
+                            self.screen = Screen::Testing(i, test);
+                            Step::stay()
+                        }
+                        Err((said, _)) => Step::print(said),
+                    },
                     Pick::Chose(REMOVE) => {
                         self.screen = Screen::Remove(i, remove_menu(ctx));
                         Step::stay()
@@ -129,12 +168,19 @@ impl AccountsPanel {
                         Step::print(vec![said])
                     }
                     Pick::Chose(_) | Pick::Back => {
-                        self.screen = Screen::Actions(i, actions_menu(ctx));
+                        self.back_to_actions(ctx, i, REMOVE);
                         Step::stay()
                     }
                     Pick::None => Step::stay(),
                 }
             }
+            Screen::Testing(i, test) if key.code == KeyCode::Esc => {
+                let (i, said) = (*i, test.stopped(ctx));
+                // Leaving the screen drops the test, which stops it.
+                self.back_to_actions(ctx, i, TEST);
+                Step::print(said)
+            }
+            Screen::Testing(..) => Step::stay(),
         }
     }
 
@@ -178,6 +224,18 @@ impl AccountsPanel {
                 menu.lines(s),
                 m.get("accounts.ui.keys.confirm"),
             ),
+            Screen::Testing(i, test) => {
+                let waited = test.elapsed().as_secs().to_string();
+                let line = m.fmt(
+                    "accounts.test.waiting",
+                    &[("server", &test.server()), ("seconds", &waited)],
+                );
+                (
+                    AGENCIES[*i].name.to_string(),
+                    vec![Line::raw(line)],
+                    m.get("accounts.ui.keys.testing"),
+                )
+            }
         };
         if let Some(notice) = &self.notice {
             body.push(Line::styled(notice.clone(), s.fail));
@@ -212,14 +270,21 @@ fn list_menu(ctx: &Ctx) -> Menu {
     Menu::new(items, false)
 }
 
-fn actions_menu(ctx: &Ctx) -> Menu {
+fn actions_menu(ctx: &Ctx, agency: &Agency) -> Menu {
     let m = &ctx.msgs;
+    // Logging in needs the password.
+    let test = Item::new(m.get("accounts.ui.test"));
+    let state = accounts::account(ctx, agency)
+        .map(|account| ctx.password_state(agency.id, &account.username));
+    let test = match state {
+        Some(PasswordState::Saved | PasswordState::ThisSession) => test,
+        Some(state) => test.detail(accounts::describe(ctx, &state).1).disabled(),
+        None => test.disabled(),
+    };
     Menu::new(
         vec![
             Item::new(m.get("accounts.ui.change")),
-            Item::new(m.get("accounts.ui.test"))
-                .detail(m.get("upload.ui.send_later"))
-                .disabled(),
+            test,
             Item::new(m.get("accounts.ui.remove")),
             Item::new(m.get("upload.ui.back")),
         ],
@@ -265,10 +330,20 @@ fn edit_form(ctx: &Ctx, agency: &Agency) -> Form {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{self, Read},
+        net::{TcpListener, TcpStream},
+        time::Duration,
+    };
+
+    use ratatui::crossterm::event::KeyModifiers;
+
     use super::*;
-    use crate::ui::tests::{TempDir, key, text_of};
-    use ratatui::crossterm::event::KeyCode;
-    use xspace_core::credentials::MemoryStore;
+    use crate::{
+        dialog::Dialog,
+        ui::tests::{TempDir, key, text_of},
+    };
+    use xspace_core::{config::Account, credentials::MemoryStore, paths};
 
     fn ctx(t: &TempDir) -> Ctx {
         let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
@@ -352,10 +427,7 @@ mod tests {
         panel.on_key(&mut c, key(KeyCode::Enter));
         let actions = shown(&panel, &c);
         assert!(actions.starts_with("Shutterstock"), "{actions}");
-        assert!(
-            actions.contains("2. Try logging in") && actions.contains("not in this version yet"),
-            "{actions}"
-        );
+        assert!(actions.contains("2. Try logging in"), "{actions}");
         panel.on_key(&mut c, key(KeyCode::Char('3')));
         assert!(shown(&panel, &c).starts_with("Remove the Shutterstock account?"));
         panel.on_key(&mut c, key(KeyCode::Enter));
@@ -368,5 +440,169 @@ mod tests {
         assert_eq!(step.print[0].text, "Shutterstock account removed.");
         assert!(c.config.accounts.is_empty());
         assert_eq!(c.store.get("shutterstock:me"), Ok(None));
+    }
+
+    /// A Vecteezy account on this machine's `port`, open on its menu.
+    fn vecteezy_on(t: &TempDir, port: u16) -> (Ctx, AccountsPanel) {
+        let mut c = ctx(t);
+        let server = format!("127.0.0.1:{port}");
+        accounts::save(&mut c, &AGENCIES[3], "someone", "pw", &server, false).unwrap();
+        let mut panel = AccountsPanel::new(&c);
+        for _ in 0..3 {
+            panel.on_key(&mut c, key(KeyCode::Down));
+        }
+        panel.on_key(&mut c, key(KeyCode::Enter));
+        (c, panel)
+    }
+
+    /// Ticks the panel until it says something, for up to ten seconds.
+    fn said(panel: &mut AccountsPanel, ctx: &Ctx) -> Step {
+        for _ in 0..1000 {
+            let step = panel.tick(ctx);
+            if !step.print.is_empty() {
+                return step;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the login test never ended");
+    }
+
+    fn logged(t: &TempDir) -> String {
+        let mut text = String::new();
+        for entry in std::fs::read_dir(paths::logs_dir(&t.0)).unwrap() {
+            text.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+        }
+        text
+    }
+
+    #[test]
+    fn trying_an_account_shows_the_wait_then_what_came_of_it() {
+        let t = TempDir::new();
+        // A port nothing listens on once the listener is gone.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (mut c, mut panel) = vecteezy_on(&t, port);
+        panel.on_key(&mut c, key(KeyCode::Char('2')));
+        assert!(panel.busy());
+        let waiting = shown(&panel, &c);
+        assert!(waiting.starts_with("Vecteezy\n"), "{waiting}");
+        assert!(
+            waiting.contains(&format!("Logging in to 127.0.0.1:{port}…")),
+            "{waiting}"
+        );
+        assert!(waiting.ends_with("\nEsc stop"), "{waiting}");
+        let step = said(&mut panel, &c);
+        assert_eq!(
+            step.print[0].text,
+            "Couldn't log in to Vecteezy: the server couldn't be reached."
+        );
+        assert!(!panel.busy() && !step.close);
+        assert!(shown(&panel, &c).contains("› 2. Try logging in"));
+        let log = logged(&t);
+        assert!(
+            log.contains(r#""agency":"vecteezy""#) && log.contains(r#""reason":"connect""#),
+            "{log}"
+        );
+        assert!(
+            !log.contains("someone") && !log.contains("127.0.0.1"),
+            "{log}"
+        );
+    }
+
+    /// The connection a login test opened, within ten seconds.
+    fn accepted(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        for _ in 0..1000 {
+            match listener.accept() {
+                Ok((tcp, _)) => {
+                    tcp.set_nonblocking(false).unwrap();
+                    return tcp;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("the login test never connected");
+    }
+
+    #[test]
+    fn esc_stops_a_login_test_and_closes_its_connection() {
+        let t = TempDir::new();
+        // A server that takes the connection and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut c, mut panel) = vecteezy_on(&t, port);
+        panel.on_key(&mut c, key(KeyCode::Char('2')));
+        let mut tcp = accepted(&listener);
+        assert!(panel.tick(&c).print.is_empty() && panel.busy());
+        let step = panel.on_key(&mut c, key(KeyCode::Esc));
+        assert_eq!(step.print[0].text, "Stopped trying the Vecteezy account.");
+        assert!(!panel.busy() && !step.close);
+        assert!(shown(&panel, &c).contains("› 2. Try logging in"));
+        assert!(logged(&t).contains(r#""reason":"stopped""#));
+        // What the client sent before it stopped, then the end.
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 4096];
+        let closed = loop {
+            match tcp.read(&mut buf) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break false;
+                }
+                Err(_) => break true,
+            }
+        };
+        assert!(closed, "the connection stayed open");
+    }
+
+    #[test]
+    fn ctrl_c_stops_a_login_test_as_esc_does_then_closes() {
+        let t = TempDir::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut c, mut panel) = vecteezy_on(&t, port);
+        panel.on_key(&mut c, key(KeyCode::Char('2')));
+        let mut dialog = Dialog::Accounts(panel);
+        assert!(dialog.busy());
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let step = dialog.on_key(&mut c, ctrl_c);
+        assert!(step.close);
+        assert_eq!(step.print[0].text, "Stopped trying the Vecteezy account.");
+        assert!(logged(&t).contains(r#""reason":"stopped""#));
+    }
+
+    #[test]
+    fn trying_an_account_needs_its_password() {
+        let t = TempDir::new();
+        let mut c = ctx(&t);
+        c.config.accounts.insert(
+            "shutterstock".into(),
+            Account {
+                username: "me".into(),
+                ..Account::default()
+            },
+        );
+        let mut panel = AccountsPanel::new(&c);
+        panel.on_key(&mut c, key(KeyCode::Down));
+        panel.on_key(&mut c, key(KeyCode::Down));
+        panel.on_key(&mut c, key(KeyCode::Enter));
+        let actions = shown(&panel, &c);
+        assert!(
+            actions.contains("2. Try logging in") && actions.contains("no password"),
+            "{actions}"
+        );
+        panel.on_key(&mut c, key(KeyCode::Char('2')));
+        assert!(!panel.busy());
     }
 }

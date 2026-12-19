@@ -122,7 +122,7 @@ impl KnownHosts {
 
 /// How the record names a server: its host, in brackets with the port when
 /// that isn't SSH's own. Host names don't depend on case.
-fn entry_name(host: &str, port: u16) -> String {
+pub fn entry_name(host: &str, port: u16) -> String {
     let host = host.to_ascii_lowercase();
     if port == 22 {
         host

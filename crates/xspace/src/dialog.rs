@@ -31,14 +31,37 @@ impl Dialog {
     }
 
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> Step {
-        // Ctrl+C leaves any dialog, as Esc does from its first screen.
+        // Ctrl+C leaves any dialog, as Esc does from its first screen. What a
+        // dialog waits on is stopped first, as Esc stops it, so it's told.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return Step::close();
+            let mut step = if self.busy() {
+                self.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            } else {
+                Step::stay()
+            };
+            step.close = true;
+            return step;
         }
         match self {
             Dialog::Accounts(panel) => panel.on_key(ctx, key),
             Dialog::Settings(panel) => panel.on_key(ctx, key),
             Dialog::Upload(wizard) => wizard.on_key(ctx, key),
+        }
+    }
+
+    /// Waiting on something other than a key, such as the network: the shell
+    /// draws it again every so often, and ticks it.
+    pub fn busy(&self) -> bool {
+        match self {
+            Dialog::Accounts(panel) => panel.busy(),
+            Dialog::Settings(_) | Dialog::Upload(_) => false,
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &Ctx) -> Step {
+        match self {
+            Dialog::Accounts(panel) => panel.tick(ctx),
+            Dialog::Settings(_) | Dialog::Upload(_) => Step::stay(),
         }
     }
 
