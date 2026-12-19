@@ -242,6 +242,48 @@ fn upload_previews_what_each_agency_would_take() {
 }
 
 #[test]
+fn dry_run_explains_skips_and_all_never_retries_uncertain_files() {
+    let t = TempDir::new();
+    let folder = batch(&t).canonicalize().unwrap();
+    let record = serde_json::json!({
+        "id": 1, "created": 1, "completed": null,
+        "sources": [{ "path": folder, "subfolders": false }],
+        "targets": [["shutterstock"]],
+        "files": { "shutterstock": [
+            {"path": folder.join("big.jpg"), "size": 1200000, "status": "sent"},
+            {"path": folder.join("clip.mp4"), "size": 2000000, "status": "unconfirmed"}
+        ] }
+    });
+    let path = xspace_core::paths::uploads_dir(&t.0).join("upload-1.json");
+    write(&path, &serde_json::to_vec(&record).unwrap());
+    let mut args = vec![
+        "upload",
+        folder.to_str().unwrap(),
+        "--to",
+        "shutterstock",
+        "--dry-run",
+    ];
+    let rest = stdout(&xspace(&t.0, &args));
+    assert!(
+        rest.contains("Already sent: 1") && rest.contains("Delivery uncertain: 1"),
+        "{rest}"
+    );
+    assert!(rest.contains("Shutterstock: 1 file to send"), "{rest}");
+    assert!(rest.contains("Check with the agency first"), "{rest}");
+    args.push("--all");
+    let all = stdout(&xspace(&t.0, &args));
+    assert!(
+        all.contains("Shutterstock: 2 files to send") && all.contains("Delivery uncertain: 1"),
+        "{all}"
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        serde_json::to_vec(&record).unwrap()
+    );
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
 fn upload_takes_subfolders_when_asked() {
     let t = TempDir::new();
     let batch = batch(&t);

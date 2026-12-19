@@ -6,6 +6,8 @@
 //! each, then check what each agency would get. Sending comes in a later
 //! version, so for now the last screen only previews.
 
+mod history;
+
 use std::{collections::HashSet, path::PathBuf};
 
 use ratatui::{
@@ -16,7 +18,7 @@ use ratatui::{
 use xspace_core::paths;
 use xspace_upload::{
     agency::{AGENCIES, Agency},
-    preview::{self, AgencyPreview},
+    record::{Mode, Plan, Records, Upload},
     scan::{self, Scan, Source},
 };
 
@@ -30,6 +32,10 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Screen {
+    History,
+    Actions,
+    Confirm { missing: bool },
+    Repeat,
     Sources,
     Targets,
     Review,
@@ -51,6 +57,10 @@ const BACK: usize = 2;
 
 pub struct UploadWizard {
     screen: Screen,
+    history: Vec<Upload>,
+    selected: usize,
+    menu: Menu,
+    plan: Option<Plan>,
     sources: Vec<Source>,
     scan: Scan,
     /// For each source, whether it goes to each agency in `AGENCIES`.
@@ -70,6 +80,10 @@ impl UploadWizard {
     pub fn new(ctx: &Ctx, text: &str) -> UploadWizard {
         let mut wizard = UploadWizard {
             screen: Screen::Sources,
+            history: Vec::new(),
+            selected: 0,
+            menu: Menu::new(Vec::new(), false),
+            plan: None,
             sources: Vec::new(),
             scan: Scan::default(),
             targets: Vec::new(),
@@ -80,6 +94,19 @@ impl UploadWizard {
             grid: None,
             review: review_menu(ctx),
         };
+        if text.trim().is_empty()
+            && let Some(dir) = &ctx.dir
+        {
+            match Records::new(dir).unfinished() {
+                Ok(uploads) if !uploads.is_empty() => {
+                    wizard.history = uploads;
+                    wizard.screen = Screen::History;
+                    return wizard;
+                }
+                Err(e) => wizard.record_error(ctx, &e),
+                _ => (),
+            }
+        }
         if !wizard.add(ctx, text) {
             wizard.field = Some(PathField::new(""));
         }
@@ -102,6 +129,11 @@ impl UploadWizard {
                 .map(|p| paths::expand_home(p))
                 .collect()
         };
+        let choices = ctx
+            .dir
+            .as_deref()
+            .map(|dir| Records::new(dir).choices())
+            .transpose();
         let mut added = false;
         let mut missing = Vec::new();
         for path in candidates {
@@ -114,11 +146,24 @@ impl UploadWizard {
             if self.sources.iter().any(|s| s.path == path) {
                 continue;
             }
+            let saved = choices
+                .as_ref()
+                .ok()
+                .and_then(|v| v.as_ref())
+                .and_then(|folders| folders.get(&path));
+            self.targets.push(
+                AGENCIES
+                    .iter()
+                    .map(|a| {
+                        saved.is_some_and(|ids| ids.iter().any(|id| id == a.id))
+                            && accounts::account(ctx, a).is_some()
+                    })
+                    .collect(),
+            );
             self.sources.push(Source {
                 path,
                 subfolders: false,
             });
-            self.targets.push(vec![false; AGENCIES.len()]);
         }
         self.scan = scan::scan(&self.sources);
         self.notice = (!missing.is_empty()).then(|| {
@@ -127,6 +172,9 @@ impl UploadWizard {
                 .fmt("upload.ui.not_found", &[("path", &missing.join(", "))]);
             (Tone::Fail, text)
         });
+        if let Err(e) = choices {
+            self.record_error(ctx, &e);
+        }
         added
     }
 
@@ -162,15 +210,18 @@ impl UploadWizard {
             .collect()
     }
 
-    fn previews(&self) -> Vec<AgencyPreview> {
-        preview::preview(&self.scan.files, &self.chosen())
-    }
-
     pub fn on_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         match self.screen {
             Screen::Sources => self.sources_key(ctx, key),
             Screen::Targets => self.targets_key(ctx, key),
             Screen::Review => self.review_key(ctx, key),
+            _ => match self.history_key(ctx, key) {
+                Ok(step) => step,
+                Err(e) => {
+                    self.record_error(ctx, &e);
+                    Step::stay()
+                }
+            },
         }
     }
 
@@ -214,6 +265,9 @@ impl UploadWizard {
         let rows = self.rows();
         self.cursor = self.cursor.min(rows.len() - 1);
         match (key.code, rows[self.cursor]) {
+            (KeyCode::Esc, _) if !self.history.is_empty() => {
+                *self = Self::new(ctx, "");
+            }
             (KeyCode::Esc, _) => return Step::close(),
             (KeyCode::Up, _) => self.cursor = (self.cursor + rows.len() - 1) % rows.len(),
             (KeyCode::Down, _) => self.cursor = (self.cursor + 1) % rows.len(),
@@ -300,9 +354,10 @@ impl UploadWizard {
             }
             GridKey::Next => {
                 self.keep_checks();
-                self.review = review_menu(ctx);
-                self.screen = Screen::Review;
                 self.notice = None;
+                if let Err(e) = self.check_new(ctx) {
+                    self.record_error(ctx, &e);
+                }
             }
         }
         Step::stay()
@@ -311,13 +366,16 @@ impl UploadWizard {
     fn review_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         match self.review.on_key(key) {
             Pick::Chose(DETAILS) => {
-                let bases: Vec<PathBuf> = self.sources.iter().map(|s| s.path.clone()).collect();
                 let mut lines = vec![out(Tone::Title, ctx.msgs.get("upload.title"))];
-                lines.extend(upload::report(&ctx.msgs, &bases, &self.scan, &self.previews()).0);
+                lines.extend(upload::report(&ctx.msgs, self.plan.as_ref().unwrap()).0);
                 Step::print(lines)
             }
             Pick::Chose(BACK) | Pick::Back => {
-                self.screen = Screen::Targets;
+                if self.plan.take().unwrap().original().is_some() {
+                    self.actions(ctx);
+                } else {
+                    self.screen = Screen::Targets;
+                }
                 Step::stay()
             }
             _ => Step::stay(),
@@ -415,11 +473,12 @@ impl UploadWizard {
                 ("upload.ui.title.targets", "upload.ui.keys.targets")
             }
             Screen::Review => {
-                body.extend(self.review_lines(ctx, s));
+                body.extend(self.review_lines(ctx, s, inner));
                 body.push(Line::raw(""));
                 body.extend(self.review.lines(s));
                 ("upload.ui.title.review", "upload.ui.keys.review")
             }
+            _ => self.history_view(ctx, s, &mut body, inner),
         };
         if let Some((tone, text)) = &self.notice {
             let style = if *tone == Tone::Fail { s.fail } else { s.warn };
@@ -435,9 +494,10 @@ impl UploadWizard {
 
     /// One line per agency with what it would get, and a line under it for what
     /// it wouldn't.
-    fn review_lines(&self, ctx: &Ctx, s: &Styles) -> Vec<Line<'static>> {
+    fn review_lines(&self, ctx: &Ctx, s: &Styles, inner: usize) -> Vec<Line<'static>> {
         let m = &ctx.msgs;
-        let previews = self.previews();
+        let plan = self.plan.as_ref().unwrap();
+        let previews = plan.previews();
         let names: Vec<String> = previews
             .iter()
             .map(|p| {
@@ -473,9 +533,24 @@ impl UploadWizard {
             if !cautioned.is_empty() {
                 notes.push(m.plural("upload.ui.cautions", cautioned.len() as u64));
             }
-            if !notes.is_empty() {
-                lines.push(Line::styled(format!("  {}", notes.join(" · ")), s.warn));
+            notes.extend(upload::notices(m, plan.notes(p.agency)));
+            let mut line = String::new();
+            for note in notes {
+                if !line.is_empty() && ui::width(&line) + ui::width(&note) + 5 > inner {
+                    lines.push(Line::styled(format!("  {line}"), s.warn));
+                    line.clear();
+                }
+                if !line.is_empty() {
+                    line.push_str(" · ");
+                }
+                line.push_str(&note);
             }
+            if !line.is_empty() {
+                lines.push(Line::styled(format!("  {line}"), s.warn));
+            }
+        }
+        if plan.has_held_files() {
+            lines.push(Line::styled(m.get("upload.record.hold").to_owned(), s.warn));
         }
         lines
     }
@@ -733,6 +808,188 @@ mod tests {
         (text, height)
     }
 
+    fn unfinished() -> (TempDir, Ctx, PathBuf) {
+        let t = TempDir::new();
+        let mut ctx = ctx();
+        ctx.dir = Some(t.0.clone());
+        t.write("batch/a.mp4", b"a");
+        t.write("batch/b.mp4", b"bb");
+        let folder = t.0.join("batch");
+        let sources = [Source {
+            path: folder.clone(),
+            subfolders: false,
+        }];
+        let targets = [vec![xspace_upload::agency::find("shutterstock").unwrap()]];
+        let plan = Plan::new(ctx.dir.as_deref(), &sources, &targets, Mode::Remaining).unwrap();
+        drop(plan.reserve().unwrap());
+        (t, ctx, folder)
+    }
+
+    fn set_states(t: &TempDir, first: &str, second: &str) {
+        let path = std::fs::read_dir(paths::uploads_dir(&t.0))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let files = &mut record["files"]["shutterstock"];
+        files[0]["status"] = first.into();
+        files[1]["status"] = second.into();
+        paths::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    fn drawn_history(w: &UploadWizard, ctx: &Ctx) -> String {
+        let view = w.view(ctx, &Styles::new(false), 80);
+        assert!(view.body.iter().all(|l| l.width() <= 76), "{:?}", view.body);
+        let (shown, height) = drawn(view);
+        assert!(height <= 24, "{shown}");
+        shown
+    }
+
+    #[test]
+    fn unfinished_uploads_offer_the_rest_or_everything_in_both_languages() {
+        for (lang, title, remaining) in [
+            ("en_US", "Unfinished uploads", "Send the rest"),
+            ("id_ID", "Belum selesai", "Kirim sisanya"),
+        ] {
+            let (t, _, folder) = unfinished();
+            let ctx = Ctx::new(Some(t.0.clone()), Some(lang.into()), None);
+            set_states(&t, "sent", "pending");
+            let mut w = UploadWizard::new(&ctx, "");
+            let list = drawn_history(&w, &ctx);
+            assert!(
+                list.contains(title) && list.contains("Shutterstock 1/2"),
+                "{list}"
+            );
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert!(drawn_history(&w, &ctx).contains(remaining));
+            let detail = w.on_key(&ctx, key(KeyCode::Char('3')));
+            assert!(detail.print.iter().any(|l| l.text.contains("a.mp4")));
+            for (choice, count) in [('1', 1), ('2', 2)] {
+                w.on_key(&ctx, key(KeyCode::Char(choice)));
+                assert_eq!(w.screen, Screen::Review);
+                assert_eq!(w.plan.as_ref().unwrap().previews()[0].send.len(), count);
+                assert!(drawn_history(&w, &ctx).contains("Shutterstock"));
+                w.on_key(&ctx, key(KeyCode::Esc));
+                assert_eq!(w.screen, Screen::Actions);
+            }
+            w.on_key(&ctx, key(KeyCode::Esc));
+            w.on_key(&ctx, key(KeyCode::Down));
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert_eq!(w.screen, Screen::Sources);
+            assert!(w.field.is_some());
+            assert_eq!(
+                UploadWizard::new(&ctx, folder.to_str().unwrap()).screen,
+                Screen::Sources
+            );
+        }
+    }
+
+    #[test]
+    fn the_list_and_discard_prompt_identify_the_source_not_just_counts() {
+        let (t, ctx, _) = unfinished();
+        t.write("second/a.mp4", b"a");
+        t.write("second/b.mp4", b"bb");
+        let folder = Source {
+            path: t.0.join("second"),
+            subfolders: false,
+        };
+        let targets = [vec![xspace_upload::agency::find("shutterstock").unwrap()]];
+        drop(
+            Plan::new(ctx.dir.as_deref(), &[folder], &targets, Mode::Remaining)
+                .unwrap()
+                .reserve()
+                .unwrap(),
+        );
+        let mut w = UploadWizard::new(&ctx, "");
+        let list = drawn_history(&w, &ctx);
+        assert!(list.contains("batch") && list.contains("second"), "{list}");
+        w.on_key(&ctx, key(KeyCode::Delete));
+        let prompt = drawn_history(&w, &ctx);
+        assert!(
+            prompt.contains("second") && !prompt.contains("batch"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn discarding_needs_confirmation_and_never_removes_a_source() {
+        let (t, ctx, folder) = unfinished();
+        let mut w = UploadWizard::new(&ctx, "");
+        w.on_key(&ctx, key(KeyCode::Delete));
+        assert!(drawn_history(&w, &ctx).contains("Discard this upload record?"));
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::History);
+        std::fs::remove_file(folder.join("a.mp4")).unwrap();
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert!(drawn_history(&w, &ctx).contains("Not found: 1"));
+        w.on_key(&ctx, key(KeyCode::Char('4')));
+        assert!(drawn_history(&w, &ctx).contains("Forget the missing files"));
+        w.on_key(&ctx, key(KeyCode::Char('2')));
+        assert!(drawn_history(&w, &ctx).contains("Shutterstock 0/1"));
+        w.on_key(&ctx, key(KeyCode::Enter));
+        w.on_key(&ctx, key(KeyCode::Char('5')));
+        w.on_key(&ctx, key(KeyCode::Char('2')));
+        assert_eq!(w.screen, Screen::Sources);
+        assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+        assert_eq!(std::fs::read(folder.join("b.mp4")).unwrap(), b"bb");
+    }
+
+    #[test]
+    fn uncertain_files_are_explained_in_both_the_actions_and_review() {
+        let (t, ctx, _) = unfinished();
+        set_states(&t, "unconfirmed", "cleanup");
+        let mut w = UploadWizard::new(&ctx, "");
+        for code in [KeyCode::Enter, KeyCode::Char('2')] {
+            w.on_key(&ctx, key(code));
+            let shown = drawn_history(&w, &ctx);
+            assert!(
+                shown.contains("Delivery uncertain: 1")
+                    && shown.contains("A partial file may remain: 1"),
+                "{shown}"
+            );
+            assert!(shown.contains("Check with the agency first"));
+        }
+        assert!(w.plan.unwrap().previews()[0].send.is_empty());
+    }
+
+    #[test]
+    fn picking_the_same_folder_restores_available_agencies_and_offers_a_choice() {
+        let (t, mut ctx, folder) = unfinished();
+        set_states(&t, "sent", "pending");
+        let path = folder.to_str().unwrap();
+        let mut w = UploadWizard::new(&ctx, path);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        for code in [
+            KeyCode::Char(' '),
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Up,
+            KeyCode::Up,
+            KeyCode::Up,
+            KeyCode::Enter,
+        ] {
+            w.on_key(&ctx, key(code));
+        }
+        assert_eq!(w.screen, Screen::Repeat);
+        ctx.config.accounts.remove("adobe");
+        for (choice, count) in [('1', 1), ('2', 2)] {
+            let mut w = UploadWizard::new(&ctx, path);
+            assert_eq!(
+                w.chosen()[0].iter().map(|a| a.id).collect::<Vec<_>>(),
+                ["shutterstock"]
+            );
+            w.on_key(&ctx, key(KeyCode::Enter));
+            w.on_key(&ctx, key(KeyCode::Up));
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert!(drawn_history(&w, &ctx).contains("already sent in an unfinished upload"));
+            w.on_key(&ctx, key(KeyCode::Char(choice)));
+            assert_eq!(w.plan.as_ref().unwrap().previews()[0].send.len(), count);
+        }
+    }
+
     #[test]
     fn each_screen_draws_its_box_and_keys_within_80_by_24() {
         let ctx = ctx();
@@ -756,7 +1013,7 @@ mod tests {
         );
         w.targets = vec![vec![true; AGENCIES.len()]; 2];
         w.grid = None;
-        w.screen = Screen::Review;
+        w.check_new(&ctx).unwrap();
         let (shown, height) = drawn(w.view(&ctx, &s, 80));
         assert!(shown.contains("Adobe Stock (not tried yet)"), "{shown}");
         assert!(shown.contains("↑↓ or 1–3 pick"), "{shown}");

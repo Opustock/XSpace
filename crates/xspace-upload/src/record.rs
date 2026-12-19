@@ -1,0 +1,470 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! One private record per upload. A short catalog lock covers changes involving
+//! several records. During a transfer only the upload and its agencies stay
+//! locked, so another window can send to other agencies.
+
+mod plan;
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use xspace_core::{paths, time::now_ms};
+
+use crate::{
+    agency::{self, Agency},
+    scan::{self, Scan, Source},
+};
+
+pub(crate) use plan::Session;
+pub use plan::{Mode, Notes, Plan, Reserved};
+
+const RETENTION_MS: i64 = 30 * 86_400_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Pending,
+    Sent,
+    /// A reason code, never the text of a server reply or an I/O error.
+    Failed(String),
+    Missing,
+    Unconfirmed,
+    Cleanup,
+}
+
+impl Status {
+    fn held(&self) -> bool {
+        matches!(self, Self::Unconfirmed | Self::Cleanup)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// The last component is also the name at the agency.
+    pub path: PathBuf,
+    pub size: u64,
+    pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upload {
+    id: u64,
+    created: i64,
+    completed: Option<i64>,
+    sources: Vec<Source>,
+    targets: Vec<Vec<String>>,
+    files: BTreeMap<String, Vec<Entry>>,
+    /// Written with the new owner, cleared after the old owners are updated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    taking_from: Vec<u64>,
+}
+
+impl Upload {
+    pub fn created_ms(&self) -> i64 {
+        self.created
+    }
+
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    fn expired(&self, now: i64) -> bool {
+        self.completed
+            .is_some_and(|at| now.saturating_sub(at) >= RETENTION_MS)
+    }
+
+    pub fn files(&self) -> &BTreeMap<String, Vec<Entry>> {
+        &self.files
+    }
+
+    pub fn missing(&self) -> usize {
+        self.files
+            .values()
+            .flatten()
+            .filter(|e| e.status == Status::Missing)
+            .count()
+    }
+
+    fn done(&self) -> bool {
+        self.files
+            .values()
+            .flatten()
+            .all(|e| e.status == Status::Sent)
+    }
+
+    fn valid(&self, id: u64) -> bool {
+        let known = |name: &String| agency::find(name).is_some_and(|a| a.id == name);
+        self.id == id
+            && !self.files.is_empty()
+            && self.completed.is_some() == self.done()
+            && self.sources.len() == self.targets.len()
+            && self.sources.iter().all(|s| s.path.is_absolute())
+            && self.targets.iter().flatten().all(known)
+            && self.files.iter().all(|(name, entries)| {
+                let mut seen = HashSet::new();
+                known(name)
+                    && !entries.is_empty()
+                    && entries.iter().all(|e| {
+                        e.path.is_absolute()
+                            && seen.insert(&e.path)
+                            && self.sources.iter().zip(&self.targets).any(|(s, row)| {
+                                row.contains(name)
+                                    && (s.path == e.path
+                                        || e.path.parent() == Some(&s.path)
+                                        || (s.subfolders && e.path.starts_with(&s.path)))
+                            })
+                    })
+            })
+    }
+
+    fn refresh(&mut self, scan: &Scan) -> io::Result<bool> {
+        let found: HashSet<_> = scan.files.iter().map(|file| &file.path).collect();
+        let mut changed = false;
+        for entry in self.files.values_mut().flatten() {
+            match entry.status {
+                Status::Missing if found.contains(&entry.path) => entry.status = Status::Pending,
+                Status::Pending | Status::Failed(_)
+                    if !found.contains(&entry.path) && !regular_file(&entry.path)? =>
+                {
+                    entry.status = Status::Missing
+                }
+                _ => continue,
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+}
+
+#[derive(Clone)]
+pub struct Records {
+    dir: PathBuf,
+}
+
+fn regular_file(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+fn busy() -> io::Error {
+    io::ErrorKind::WouldBlock.into()
+}
+
+fn ids(targets: &[Vec<&Agency>]) -> Vec<Vec<String>> {
+    targets
+        .iter()
+        .map(|row| row.iter().map(|a| a.id.to_owned()).collect())
+        .collect()
+}
+
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&fs::read(path)?).map_err(|_| invalid())
+}
+
+fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    paths::write_private(path, &serde_json::to_vec(value).map_err(|_| invalid())?)
+}
+
+impl Records {
+    pub fn new(config_dir: &Path) -> Self {
+        Self {
+            dir: paths::uploads_dir(config_dir),
+        }
+    }
+
+    fn exists(&self) -> io::Result<bool> {
+        match fs::symlink_metadata(&self.dir) {
+            Ok(meta) if meta.is_dir() => Ok(true),
+            Ok(_) => Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn path(&self, id: u64) -> PathBuf {
+        self.dir.join(format!("upload-{id}.json"))
+    }
+
+    // Locks live on separate, stable files. Renaming a JSON file must not
+    // release its lock or leave a second process locking a different inode.
+    fn lock(&self, name: &str) -> io::Result<File> {
+        let path = self.dir.join(format!("{name}.lock"));
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        let file = opts.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        file.try_lock()?;
+        Ok(file)
+    }
+
+    fn lock_upload(&self, id: u64) -> io::Result<File> {
+        self.lock(&format!("upload-{id}"))
+    }
+
+    fn lock_agency(&self, agency: &Agency) -> io::Result<File> {
+        self.lock(&format!("agency-{}", agency.id))
+    }
+
+    fn agency_busy(&self, agency: &Agency) -> io::Result<bool> {
+        if !self
+            .dir
+            .join(format!("agency-{}.lock", agency.id))
+            .try_exists()?
+        {
+            return Ok(false);
+        }
+        match self.lock_agency(agency) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn catalog(&self) -> io::Result<Catalog<'_>> {
+        if !self.exists()? {
+            paths::ensure_private_dir(&self.dir)?;
+        }
+        Ok(Catalog {
+            records: self,
+            _lock: self.lock("catalog")?,
+        })
+    }
+
+    fn load(&self, id: u64) -> io::Result<Upload> {
+        let upload: Upload = read(&self.path(id))?;
+        if !upload.valid(id) {
+            return Err(invalid());
+        }
+        Ok(upload)
+    }
+
+    fn save(&self, upload: &mut Upload) -> io::Result<()> {
+        upload.files.retain(|_, files| !files.is_empty());
+        if upload.files.is_empty() {
+            return fs::remove_file(self.path(upload.id));
+        }
+        if upload.done() {
+            upload.completed.get_or_insert_with(now_ms);
+        } else {
+            upload.completed = None;
+        }
+        write(&self.path(upload.id), upload)
+    }
+
+    /// Newest first. Finished uploads are only for reminders.
+    pub fn unfinished(&self) -> io::Result<Vec<Upload>> {
+        let mut records = self.all()?;
+        records.retain(|r| r.completed.is_none());
+        Ok(records)
+    }
+
+    fn all(&self) -> io::Result<Vec<Upload>> {
+        if !self.exists()? {
+            return Ok(Vec::new());
+        }
+        self.catalog()?.read()
+    }
+
+    /// A dry run must not finish a move, expire records or create lock files.
+    fn preview(&self) -> io::Result<Vec<Upload>> {
+        if !self.exists()? {
+            return Ok(Vec::new());
+        }
+        let _lock = self
+            .dir
+            .join("catalog.lock")
+            .try_exists()?
+            .then(|| self.lock("catalog"))
+            .transpose()?;
+        let now = now_ms();
+        let mut uploads = self.snapshot()?;
+        uploads.retain(|upload| !upload.expired(now));
+        Ok(uploads)
+    }
+
+    /// Don't discard or resume a snapshot that another window has changed.
+    fn current(&self, upload: &Upload) -> io::Result<File> {
+        let lock = self.lock_upload(upload.id)?;
+        if upload.completed.is_some() || self.load(upload.id)? != *upload {
+            return Err(busy());
+        }
+        Ok(lock)
+    }
+
+    fn rescan(&self, upload: &Upload) -> io::Result<(Upload, Scan)> {
+        let scan = scan::scan(&upload.sources);
+        let catalog = self.catalog()?;
+        catalog.read()?;
+        let _lock = self.current(upload)?;
+        let mut updated = upload.clone();
+        if updated.refresh(&scan)? {
+            self.save(&mut updated)?;
+        }
+        Ok((updated, scan))
+    }
+
+    pub fn inspect(&self, upload: &Upload) -> io::Result<Upload> {
+        self.rescan(upload).map(|(record, _)| record)
+    }
+
+    pub fn discard(&self, upload: &Upload) -> io::Result<()> {
+        let catalog = self.catalog()?;
+        catalog.read()?;
+        let _lock = self.current(upload)?;
+        fs::remove_file(self.path(upload.id))
+    }
+
+    pub fn discard_missing(&self, upload: &Upload) -> io::Result<()> {
+        let catalog = self.catalog()?;
+        catalog.read()?;
+        let _lock = self.current(upload)?;
+        let mut updated = upload.clone();
+        for entries in updated.files.values_mut() {
+            for entry in entries.iter() {
+                if entry.status == Status::Missing && regular_file(&entry.path)? {
+                    return Err(busy());
+                }
+            }
+            entries.retain(|e| e.status != Status::Missing);
+        }
+        self.save(&mut updated)
+    }
+
+    /// Folder defaults aren't a history of individual file names.
+    pub fn choices(&self) -> io::Result<BTreeMap<PathBuf, Vec<String>>> {
+        if !self.exists()? {
+            return Ok(BTreeMap::new());
+        }
+        match read(&self.dir.join("folders.json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            result => result,
+        }
+    }
+
+    pub fn remember(&self, sources: &[Source], targets: &[Vec<&Agency>]) -> io::Result<()> {
+        let _catalog = self.catalog()?;
+        let mut folders = self.choices()?;
+        for (source, row) in sources.iter().zip(ids(targets)) {
+            if source.path.is_dir() {
+                folders.insert(std::path::absolute(&source.path)?, row);
+            }
+        }
+        write(&self.dir.join("folders.json"), &folders)
+    }
+
+    fn snapshot(&self) -> io::Result<Vec<Upload>> {
+        let mut uploads = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let name = entry?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("upload-"))
+                .and_then(|s| s.strip_suffix(".json"))
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if name == self.path(id).file_name().unwrap() {
+                uploads.push(self.load(id)?);
+            }
+        }
+        uploads.sort_by_key(|u| std::cmp::Reverse(u.id));
+        Ok(uploads)
+    }
+}
+
+struct Catalog<'a> {
+    records: &'a Records,
+    _lock: File,
+}
+
+impl Catalog<'_> {
+    fn read(&self) -> io::Result<Vec<Upload>> {
+        let mut uploads = self.records.snapshot()?;
+        // A writer may have exited between renames. Finish its exact move
+        // before either owner can be resumed or discarded.
+        while let Some(owner) = uploads.iter_mut().find(|u| !u.taking_from.is_empty()) {
+            let _lock = self.records.lock_upload(owner.id)?;
+            self.finish_move(owner)?;
+            uploads = self.records.snapshot()?;
+        }
+        let now = now_ms();
+        for upload in uploads.iter().filter(|u| u.expired(now)) {
+            let _lock = self.records.lock_upload(upload.id)?;
+            fs::remove_file(self.records.path(upload.id))?;
+        }
+        uploads.retain(|u| !u.expired(now));
+        Ok(uploads)
+    }
+
+    fn finish_move(&self, owner: &mut Upload) -> io::Result<()> {
+        for &id in &owner.taking_from {
+            let _lock = self.records.lock_upload(id)?;
+            let mut old = match self.records.load(id) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            for (agency, entries) in &mut old.files {
+                if let Some(taken) = owner.files.get(agency) {
+                    let paths: HashSet<_> = taken
+                        .iter()
+                        .filter(|e| e.status == Status::Pending)
+                        .map(|e| &e.path)
+                        .collect();
+                    entries.retain(|e| {
+                        e.status == Status::Sent || e.status.held() || !paths.contains(&e.path)
+                    });
+                }
+            }
+            self.records.save(&mut old)?;
+        }
+        owner.taking_from.clear();
+        self.records.save(owner)
+    }
+}
+
+#[cfg(test)]
+mod tests;

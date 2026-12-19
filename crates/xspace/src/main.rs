@@ -66,6 +66,9 @@ enum Command {
         /// Include the files in subfolders
         #[arg(long)]
         subfolders: bool,
+        /// Include files already sent in an unfinished upload
+        #[arg(long)]
+        all: bool,
         /// Only show what each agency would get. This version can't send yet.
         #[arg(long)]
         dry_run: bool,
@@ -163,12 +166,14 @@ fn main() -> ExitCode {
             sources,
             to,
             subfolders,
+            all,
             dry_run,
         }) => {
             let request = upload::Request {
                 sources,
                 to,
                 subfolders,
+                all,
                 dry_run,
             };
             let (out, rc) = upload::run(&ctx, &request);

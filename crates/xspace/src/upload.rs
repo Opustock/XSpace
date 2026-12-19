@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use xspace_core::{i18n::Messages, paths};
 use xspace_upload::{
     agency::{self, AGENCIES, Agency, Size},
-    preview::{self, AgencyPreview, Caution, Refusal},
-    scan::{self, File, Scan, Source, SourceProblem},
+    preview::{AgencyPreview, Caution, Refusal},
+    record::{Mode, Notes, Plan},
+    scan::{File, Scan, Source, SourceProblem},
 };
 
 use crate::{
@@ -26,6 +27,7 @@ pub struct Request {
     pub sources: Vec<PathBuf>,
     pub to: Vec<String>,
     pub subfolders: bool,
+    pub all: bool,
     pub dry_run: bool,
 }
 
@@ -57,15 +59,15 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
             subfolders: req.subfolders,
         })
         .collect();
-    let bases: Vec<PathBuf> = sources
-        .iter()
-        .map(|s| std::path::absolute(&s.path).unwrap_or_else(|_| s.path.clone()))
-        .collect();
-    let scan = scan::scan(&sources);
-    let previews = preview::preview(&scan.files, &vec![agencies; sources.len()]);
+    let mode = if req.all { Mode::All } else { Mode::Remaining };
+    let targets = vec![agencies; sources.len()];
+    let plan = match Plan::new(ctx.dir.as_deref(), &sources, &targets, mode) {
+        Ok(plan) => plan,
+        Err(e) => return (vec![out(Tone::Fail, record_error(m, &e))], 2),
+    };
 
     let mut o = vec![out(Tone::Title, m.get("upload.title"))];
-    let (lines, problems) = report(m, &bases, &scan, &previews);
+    let (lines, problems) = report(m, &plan);
     o.extend(lines);
     o.push(out(Tone::Plain, ""));
     if req.dry_run {
@@ -77,24 +79,66 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     (o, rc)
 }
 
-/// What each source holds and what each agency would get, as the command line
-/// and the shell's details show it, and whether any source was wrong. `bases`
-/// are the sources' absolute paths.
-pub fn report(
-    m: &Messages,
-    bases: &[PathBuf],
-    scan: &Scan,
-    previews: &[AgencyPreview],
-) -> (Output, bool) {
+pub fn record_error<'a>(m: &'a Messages, error: &std::io::Error) -> &'a str {
+    m.get(match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound => "upload.record.busy",
+        _ => "upload.record.error",
+    })
+}
+
+pub fn date(ms: i64) -> String {
+    let c = xspace_core::time::civil(ms.div_euclid(1000));
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        c.year, c.month, c.day, c.hour, c.minute
+    )
+}
+
+pub fn notices(m: &Messages, notes: &Notes) -> Vec<String> {
+    let mut lines = Vec::new();
+    if notes.busy {
+        lines.push(m.get("upload.record.agency_busy").into());
+    }
+    for (key, n) in [
+        ("sent", notes.sent),
+        ("missing", notes.missing),
+        ("unconfirmed", notes.unconfirmed),
+        ("cleanup", notes.cleanup),
+    ] {
+        if n > 0 {
+            lines.push(format!(
+                "{}: {}",
+                m.get(&format!("upload.record.{key}")),
+                m.count(n as u64)
+            ));
+        }
+    }
+    if let Some(at) = notes.recent_ms {
+        lines.push(m.fmt("upload.record.recent", &[("date", &date(at))]));
+    }
+    lines
+}
+
+/// What each source holds and what each agency would get, for both interfaces.
+pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
+    let bases: Vec<_> = plan.sources().iter().map(|s| s.path.clone()).collect();
+    let scan = plan.scan();
     let mut o = Vec::new();
-    let problems = source_lines(m, bases, scan, &mut o);
+    let problems = source_lines(m, &bases, scan, &mut o);
     if scan.files.is_empty() {
         o.push(out(Tone::Warn, m.get("upload.no_files")));
-    } else {
-        for p in previews {
-            o.push(out(Tone::Plain, ""));
-            agency_lines(m, bases, scan, p, &mut o);
-        }
+    }
+    for p in plan.previews() {
+        o.push(out(Tone::Plain, ""));
+        agency_lines(m, &bases, scan, p, &mut o);
+        o.extend(
+            notices(m, plan.notes(p.agency))
+                .into_iter()
+                .map(|text| out(Tone::Warn, text)),
+        );
+    }
+    if plan.has_held_files() {
+        o.push(out(Tone::Warn, m.get("upload.record.hold")));
     }
     (o, problems)
 }
@@ -103,7 +147,7 @@ pub fn report(
 fn source_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, o: &mut Output) -> bool {
     let mut problems = false;
     for (base, report) in bases.iter().zip(&scan.sources) {
-        let path = paths::display(base);
+        let path = escaped(&paths::display(base));
         let path = path.as_str();
         match &report.problem {
             Some(problem) => {
@@ -298,6 +342,10 @@ fn shown_name(file: &File, base: &Path) -> String {
     } else {
         rel.to_string_lossy().into_owned()
     };
+    escaped(&text)
+}
+
+pub fn escaped(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() {

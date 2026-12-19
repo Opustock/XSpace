@@ -3,8 +3,8 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! One queue per agency. Workers keep a connection across files, but never
-//! across an interrupted transfer. Only the caller knows about the screen,
-//! the upload record and the log.
+//! across an interrupted transfer. A recorded job checkpoints each attempt
+//! on the worker side, even if the caller stops reading events.
 
 mod pace;
 mod transfer;
@@ -28,6 +28,7 @@ use crate::{
     check::{self, Open, Target, Trust},
     ftps,
     preview::{self, AgencyPreview},
+    record::{Session, Status},
     scan::File,
     sftp,
 };
@@ -88,6 +89,8 @@ pub enum Event {
         attempt: u8,
         state: State,
     },
+    /// No new files will start. In-flight files still finish and checkpoint.
+    RecordError(io::Error),
     /// All workers have finished, including cleanup. A channel that closes
     /// without this event means the upload thread failed.
     Finished,
@@ -244,17 +247,24 @@ impl Drop for Reservation {
     }
 }
 
-/// Starts all the destinations together, off the caller's thread. The file
-/// indexes in the previews and in the events refer to the same `files`.
-///
-/// The caller must have exclusive use of the destination folders until
-/// `Finished`, including across processes. FTP has no conditional STOR or
-/// DELE: a SIZE check alone cannot exclude a concurrent writer.
-pub fn start(
+#[cfg(test)]
+fn start(
     trust: Arc<Trust>,
     files: Arc<[File]>,
     destinations: Vec<Destination>,
     options: Options,
+) -> io::Result<Running> {
+    start_recorded(trust, files, destinations, options, None)
+}
+
+/// FTP has no conditional STOR or DELE. Keep the caller's locks through
+/// cleanup, including when the receiver has gone away.
+pub(crate) fn start_recorded(
+    trust: Arc<Trust>,
+    files: Arc<[File]>,
+    destinations: Vec<Destination>,
+    options: Options,
+    session: Option<Session>,
 ) -> io::Result<Running> {
     if options.connections == 0 || !valid(&files, &destinations) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -262,6 +272,12 @@ pub fn start(
     let reservation = Reservation::take(&destinations)?;
     let (send, events) = mpsc::channel();
     let (signal, stop) = watch::channel(None);
+    let recorder = session.map(|session| {
+        Arc::new(Recorder {
+            session,
+            signal: signal.clone(),
+        })
+    });
     thread::Builder::new()
         .name("xspace-upload".into())
         .spawn(move || {
@@ -287,6 +303,7 @@ pub fn start(
                         target: destination.target,
                         options,
                         send: send.clone(),
+                        recorder: recorder.clone(),
                         queue: Mutex::new(Queue {
                             todo,
                             reference: Reference::default(),
@@ -299,6 +316,7 @@ pub fn start(
                     ok &= matches!(result, Ok(true));
                 }
                 drop(reservation);
+                drop(recorder);
                 if ok {
                     let _ = send.send(Event::Finished);
                 }
@@ -335,7 +353,13 @@ struct Queue {
     reference: Reference,
 }
 
+struct Recorder {
+    session: Session,
+    signal: watch::Sender<Option<Stop>>,
+}
+
 struct Job {
+    recorder: Option<Arc<Recorder>>,
     trust: Arc<Trust>,
     files: Arc<[File]>,
     agency: &'static crate::agency::Agency,
@@ -451,6 +475,14 @@ impl Job {
                 index,
                 attempt: 1,
             };
+            // A crash after STOR but before Done must not cause an automatic resend.
+            if !item.checkpoint(Status::Unconfirmed).await {
+                break;
+            }
+            if stop.borrow().is_some() {
+                item.checkpoint(Status::Pending).await;
+                break;
+            }
             let started = Instant::now();
             let outcome = item.send(&mut open, &mut stop).await;
             let retire = match &outcome {
@@ -461,6 +493,7 @@ impl Job {
                 }
                 _ => None,
             };
+            item.checkpoint(Status::from(&outcome)).await;
             item.report(State::Done {
                 outcome,
                 took: started.elapsed(),
@@ -495,6 +528,27 @@ impl Item<'_> {
         });
     }
 
+    async fn checkpoint(&self, status: Status) -> bool {
+        let Some(recorder) = &self.job.recorder else {
+            return true;
+        };
+        let writer = recorder.clone();
+        let agency = self.job.agency.id;
+        let path = self.job.files[self.index].path.clone();
+        let result =
+            tokio::task::spawn_blocking(move || writer.session.checkpoint(agency, &path, status))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(e)));
+        if let Err(error) = result {
+            recorder
+                .signal
+                .send_modify(|s| *s = (*s).max(Some(Stop::AfterCurrent)));
+            self.job.emit(Event::RecordError(error));
+            return false;
+        }
+        true
+    }
+
     async fn send(&mut self, open: &mut Option<Open>, stop: &mut Signal) -> Outcome {
         loop {
             self.report(State::Started);
@@ -508,13 +562,20 @@ impl Item<'_> {
             if stop.borrow().is_some() {
                 return Outcome::Stopped;
             }
+            if !self.checkpoint(Status::Pending).await {
+                return Outcome::Stopped;
+            }
             let after = backoff(self.attempt);
             self.report(State::Retrying { error, after });
             tokio::select! {
                 biased;
                 () = stopping(stop, Stop::AfterCurrent) => return Outcome::Stopped,
-                () = sleep(after) => self.attempt += 1,
+                () = sleep(after) => (),
             }
+            if !self.checkpoint(Status::Unconfirmed).await || stop.borrow().is_some() {
+                return Outcome::Stopped;
+            }
+            self.attempt += 1;
         }
     }
 }

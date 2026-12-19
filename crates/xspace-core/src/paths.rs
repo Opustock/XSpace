@@ -31,6 +31,10 @@ pub fn logs_dir(dir: &Path) -> PathBuf {
     dir.join("logs")
 }
 
+pub fn uploads_dir(dir: &Path) -> PathBuf {
+    dir.join("uploads")
+}
+
 pub fn crash_dir(dir: &Path) -> PathBuf {
     dir.join("crash")
 }
@@ -43,6 +47,15 @@ pub fn known_hosts_file(dir: &Path) -> PathBuf {
 /// A path as XSpace shows it, with the home folder written as `~`, so the
 /// account's name stays off screenshots and bug reports.
 pub fn display(path: &Path) -> String {
+    // canonicalize adds a verbatim prefix to Windows drive paths. Strip it
+    // for display only, so a path under the home folder still matches.
+    #[cfg(windows)]
+    let path = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(path);
     if let Some(home) = dirs::home_dir()
         && let Ok(rest) = path.strip_prefix(&home)
     {
@@ -101,12 +114,29 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("no parent folder"))?;
     ensure_private_dir(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut f = open_private(&tmp, false)?;
-        f.write_all(data)?;
-        f.sync_all()
-    })();
+    // Never truncate a leftover temporary file or follow a link in its place.
+    let mut opts = fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let stem = format!(".{name}.{}", std::process::id());
+    let mut tmp = dir.join(format!("{stem}.tmp"));
+    let mut suffix = 0_u64;
+    let mut f = loop {
+        match opts.open(&tmp) {
+            Ok(f) => break f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+                tmp = dir.join(format!("{stem}.{suffix}.tmp"));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let written = f.write_all(data).and_then(|()| f.sync_all());
+    drop(f);
     if let Err(err) = written.and_then(|()| fs::rename(&tmp, path)) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -139,6 +169,25 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn private_writes_leave_existing_temporary_files_alone() {
+        let dir = TempDir::new();
+        let tmp = dir.0.join(format!(".record.{}.tmp", std::process::id()));
+        fs::write(&tmp, b"previous").unwrap();
+        let path = dir.0.join("record");
+        write_private(&path, b"new").unwrap();
+        assert_eq!(fs::read(tmp).unwrap(), b"previous");
+        assert_eq!(fs::read(path).unwrap(), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_canonical_home_path_still_displays_as_a_tilde() {
+        let home = dirs::home_dir().unwrap();
+        let verbatim = PathBuf::from(format!(r"\\?\{}", home.display()));
+        assert_eq!(display(&verbatim.join("batch")), r"~\batch");
     }
 
     #[test]

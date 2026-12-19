@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// A folder or a file chosen for an upload.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub path: PathBuf,
     /// Take the files in its subfolders too.

@@ -17,3 +17,5 @@ All notable changes to XSpace are recorded here. The format follows
 - "Try logging in" in `/accounts`, and `xspace accounts test <agency>`, log in to the agency and read its folder
   without changing anything.
 - Upload skips symbolic links even when you select the link itself.
+- `/upload` remembers each folder's agencies and lets you review or discard unfinished uploads.
+- `xspace upload --dry-run` skips files sent in an unfinished upload unless you add `--all`.

@@ -6,7 +6,7 @@
 //! (`agency`), the files chosen for an upload (`scan`, `header`), what each
 //! agency would get (`preview`), the transfers (`ftps` over `tls`, `sftp`
 //! with `known_hosts`, both over `net`), trying an account (`check`) and
-//! scheduling uploads (`schedule`).
+//! scheduling and recording uploads (`schedule`, `record`).
 //! Nothing here prints; the shell and the command line show the results.
 
 pub mod agency;
@@ -16,6 +16,7 @@ pub mod header;
 pub mod known_hosts;
 pub mod net;
 pub mod preview;
+pub mod record;
 pub mod scan;
 pub mod schedule;
 pub mod sftp;

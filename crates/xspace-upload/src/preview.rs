@@ -69,6 +69,15 @@ pub struct AgencyPreview {
 /// The preview for each agency, in the order they first appear in `targets`,
 /// which gives the agencies for each source.
 pub fn preview(files: &[File], targets: &[Vec<&'static Agency>]) -> Vec<AgencyPreview> {
+    matching(files, targets, |_, _| true)
+}
+
+/// On resume, a newly arrived file must not claim a name in the original batch.
+pub(crate) fn matching(
+    files: &[File],
+    targets: &[Vec<&'static Agency>],
+    include: impl Fn(&Agency, &File) -> bool,
+) -> Vec<AgencyPreview> {
     let mut agencies: Vec<&'static Agency> = Vec::new();
     for &agency in targets.iter().flatten() {
         if !agencies.contains(&agency) {
@@ -77,7 +86,7 @@ pub fn preview(files: &[File], targets: &[Vec<&'static Agency>]) -> Vec<AgencyPr
     }
     agencies
         .into_iter()
-        .map(|agency| preview_one(files, targets, agency))
+        .map(|agency| preview_one(files, targets, agency, &include))
         .collect()
 }
 
@@ -85,6 +94,7 @@ fn preview_one(
     files: &[File],
     targets: &[Vec<&'static Agency>],
     agency: &'static Agency,
+    include: &impl Fn(&Agency, &File) -> bool,
 ) -> AgencyPreview {
     let mut p = AgencyPreview {
         agency,
@@ -99,6 +109,7 @@ fn preview_one(
         if !targets
             .get(file.source)
             .is_some_and(|t| t.contains(&agency))
+            || !include(agency, file)
         {
             continue;
         }

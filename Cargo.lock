@@ -4156,6 +4156,8 @@ dependencies = [
  "russh-sftp",
  "rustls",
  "rustls-native-certs",
+ "serde",
+ "serde_json",
  "socket2",
  "tokio",
  "tokio-rustls",

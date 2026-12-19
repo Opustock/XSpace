@@ -1,0 +1,448 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+//! A review is read-only. Only reserving the reviewed files changes ownership.
+
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::{
+    check::{Target, Trust},
+    preview::{self, AgencyPreview},
+    schedule::{self, Destination, Options, Outcome, Running},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Remaining,
+    All,
+}
+
+#[derive(Default, Debug)]
+pub struct Notes {
+    pub busy: bool,
+    pub sent: usize,
+    pub missing: usize,
+    pub unconfirmed: usize,
+    pub cleanup: usize,
+    pub recent_ms: Option<i64>,
+}
+
+pub struct Plan {
+    records: Option<Records>,
+    sources: Vec<Source>,
+    targets: Vec<Vec<String>>,
+    scan: Scan,
+    previews: Vec<AgencyPreview>,
+    notes: BTreeMap<&'static str, Notes>,
+    original: Option<Upload>,
+    related: Vec<Upload>,
+    selected: BTreeMap<&'static str, HashSet<PathBuf>>,
+    carried: BTreeMap<String, Vec<Entry>>,
+    mode: Mode,
+}
+
+impl Records {
+    pub fn resume(&self, upload: &Upload, mode: Mode) -> io::Result<Plan> {
+        let (updated, scan) = self.rescan(upload)?;
+        let targets: Vec<Vec<_>> = updated
+            .targets
+            .iter()
+            .map(|row| row.iter().map(|id| agency::find(id).unwrap()).collect())
+            .collect();
+        let sources = updated.sources.clone();
+        Plan::review(
+            Some(self.clone()),
+            sources,
+            &targets,
+            scan,
+            Some(updated),
+            mode,
+        )
+    }
+}
+
+impl Plan {
+    pub fn new(
+        config_dir: Option<&Path>,
+        sources: &[Source],
+        targets: &[Vec<&'static Agency>],
+        mode: Mode,
+    ) -> io::Result<Self> {
+        if sources.len() != targets.len() {
+            return Err(invalid());
+        }
+        let mut sources = sources.to_vec();
+        for source in &mut sources {
+            let path = std::path::absolute(&source.path)?;
+            // Resolve aliases such as batch/../batch before comparing history,
+            // but leave a directly selected link for the scanner to reject.
+            source.path = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() || meta.is_dir() => path.canonicalize()?,
+                _ => path,
+            };
+        }
+        let scan = scan::scan(&sources);
+        Self::review(
+            config_dir.map(Records::new),
+            sources,
+            targets,
+            scan,
+            None,
+            mode,
+        )
+    }
+
+    fn review(
+        records: Option<Records>,
+        sources: Vec<Source>,
+        targets: &[Vec<&'static Agency>],
+        scan: Scan,
+        original: Option<Upload>,
+        mode: Mode,
+    ) -> io::Result<Self> {
+        let uploads = match &records {
+            Some(records) => records.preview()?,
+            None => Vec::new(),
+        };
+        if let Some(upload) = &original
+            && !uploads.contains(upload)
+        {
+            return Err(busy());
+        }
+        let members: HashSet<_> = original
+            .iter()
+            .flat_map(|r| &r.files)
+            .flat_map(|(id, entries)| entries.iter().map(move |e| (id.as_str(), &e.path)))
+            .collect();
+        let mut previews = preview::matching(&scan.files, targets, |agency, file| {
+            original.is_none() || members.contains(&(agency.id, &file.path))
+        });
+        if let Some(upload) = &original {
+            previews.retain(|p| upload.files.contains_key(p.agency.id));
+        }
+        let mut plan = Self {
+            records,
+            sources,
+            targets: ids(targets),
+            scan,
+            previews,
+            original,
+            mode,
+            related: Vec::new(),
+            selected: BTreeMap::new(),
+            carried: BTreeMap::new(),
+            notes: BTreeMap::new(),
+        };
+        for p in &mut plan.previews {
+            let note = plan.notes.entry(p.agency.id).or_default();
+            if let Some(records) = &plan.records {
+                note.busy = records.agency_busy(p.agency)?;
+            }
+            if !note.busy {
+                plan.selected.insert(
+                    p.agency.id,
+                    p.send
+                        .iter()
+                        .map(|&i| plan.scan.files[i].path.clone())
+                        .collect(),
+                );
+            }
+        }
+        plan.related = plan.overlap(uploads);
+        plan.filter();
+        Ok(plan)
+    }
+
+    fn overlap(&self, uploads: Vec<Upload>) -> Vec<Upload> {
+        uploads
+            .into_iter()
+            .filter(|u| {
+                self.original.as_ref().is_some_and(|old| old.id == u.id)
+                    || u.files.iter().any(|(id, entries)| {
+                        self.selected
+                            .get(id.as_str())
+                            .is_some_and(|paths| entries.iter().any(|e| paths.contains(&e.path)))
+                    })
+            })
+            .collect()
+    }
+
+    fn filter(&mut self) {
+        for p in &mut self.previews {
+            let id = p.agency.id;
+            let note = self.notes.get_mut(id).unwrap();
+            let mut history = BTreeMap::new();
+            for upload in &self.related {
+                let Some(entries) = upload.files.get(id) else {
+                    continue;
+                };
+                for entry in entries {
+                    if upload.completed.is_some() {
+                        if self.original.is_none()
+                            && self
+                                .selected
+                                .get(id)
+                                .is_some_and(|paths| paths.contains(&entry.path))
+                        {
+                            note.recent_ms = note.recent_ms.max(entry.sent_ms);
+                        }
+                        continue;
+                    }
+                    if let Some(original) = &self.original {
+                        if upload.id == original.id {
+                            note.missing += usize::from(entry.status == Status::Missing);
+                        } else if !entry.status.held() {
+                            continue;
+                        }
+                    }
+                    // An outstanding attempt takes precedence over an older success.
+                    if entry.status != Status::Sent || !history.contains_key(&entry.path) {
+                        history.insert(&entry.path, entry);
+                    }
+                }
+            }
+            for e in history.values().filter(|e| e.status.held()) {
+                if self
+                    .original
+                    .as_ref()
+                    .is_some_and(|r| r.files[id].iter().any(|f| f.path == e.path))
+                    || self
+                        .selected
+                        .get(id)
+                        .is_some_and(|paths| paths.contains(&e.path))
+                {
+                    note.cleanup += usize::from(e.status == Status::Cleanup);
+                    note.unconfirmed += usize::from(e.status == Status::Unconfirmed);
+                }
+            }
+            p.bytes = 0;
+            p.send.retain(|&i| {
+                let file = &self.scan.files[i];
+                if note.busy {
+                    return false;
+                }
+                if let Some(&entry) = history.get(&file.path) {
+                    if entry.status.held() {
+                        return false;
+                    }
+                    if entry.status == Status::Sent && self.mode == Mode::Remaining {
+                        note.sent += 1;
+                        if self.original.is_none() {
+                            self.carried
+                                .entry(id.to_string())
+                                .or_default()
+                                .push(entry.clone());
+                        }
+                        return false;
+                    }
+                }
+                p.bytes += file.size;
+                true
+            });
+            p.cautions.retain(|(i, _)| p.send.binary_search(i).is_ok());
+        }
+    }
+
+    pub fn scan(&self) -> &Scan {
+        &self.scan
+    }
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+    pub fn previews(&self) -> &[AgencyPreview] {
+        &self.previews
+    }
+    pub fn notes(&self, agency: &Agency) -> &Notes {
+        &self.notes[agency.id]
+    }
+    pub fn has_held_files(&self) -> bool {
+        self.notes.values().any(|n| n.cleanup + n.unconfirmed > 0)
+    }
+    pub fn original(&self) -> Option<&Upload> {
+        self.original.as_ref()
+    }
+
+    /// Call only after confirmation. Recheck both the locks and the history:
+    /// a second window could have finished an entire upload during review.
+    pub fn reserve(self) -> io::Result<Reserved> {
+        let records = self.records.as_ref().ok_or_else(invalid)?;
+        let catalog = records.catalog()?;
+        let mut locks = Vec::new();
+        let mut todo = HashSet::new();
+        for p in self.previews.iter().filter(|p| !p.send.is_empty()) {
+            locks.push(records.lock_agency(p.agency)?);
+            todo.extend(
+                p.send
+                    .iter()
+                    .map(|&i| (p.agency.id, &self.scan.files[i].path)),
+            );
+        }
+        if todo.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.overlap(catalog.read()?) != self.related {
+            return Err(busy());
+        }
+        let mut upload = if let Some(old) = &self.original {
+            locks.push(records.current(old)?);
+            old.clone()
+        } else {
+            let mut id = now_ms() as u64;
+            while records.dir.join(format!("upload-{id}.lock")).try_exists()?
+                || records.path(id).try_exists()?
+            {
+                id += 1;
+            }
+            locks.push(records.lock_upload(id)?);
+            Upload {
+                id,
+                created: now_ms(),
+                completed: None,
+                sources: self.sources.clone(),
+                targets: self.targets.clone(),
+                files: self.carried,
+                taking_from: Vec::new(),
+            }
+        };
+        for p in &self.previews {
+            let id = p.agency.id;
+            let entries = upload.files.entry(id.to_owned()).or_default();
+            entries.retain(|e| !todo.contains(&(id, &e.path)));
+            entries.extend(p.send.iter().map(|&i| {
+                let file = &self.scan.files[i];
+                Entry {
+                    path: file.path.clone(),
+                    size: file.size,
+                    status: Status::Pending,
+                    sent_ms: None,
+                }
+            }));
+        }
+        for old in &self.related {
+            if old.id == upload.id || old.completed.is_some() {
+                continue;
+            }
+            if old.files.iter().any(|(id, entries)| {
+                entries
+                    .iter()
+                    .any(|e| e.status != Status::Sent && todo.contains(&(id.as_str(), &e.path)))
+            }) {
+                // No new session can start while we hold the catalog lock.
+                drop(records.current(old)?);
+                upload.taking_from.push(old.id);
+            }
+        }
+        records.save(&mut upload)?;
+        if !upload.taking_from.is_empty() {
+            catalog.finish_move(&mut upload)?;
+        }
+        let session = Session {
+            records: records.clone(),
+            upload: Mutex::new(upload),
+            _locks: locks,
+        };
+        Ok(Reserved {
+            session,
+            files: self.scan.files.into(),
+            previews: self.previews,
+        })
+    }
+}
+
+/// Owns the exact files shown in the review and the locks that protect them.
+pub struct Reserved {
+    session: Session,
+    files: Arc<[scan::File]>,
+    previews: Vec<AgencyPreview>,
+}
+
+impl Reserved {
+    pub fn start(
+        self,
+        trust: Arc<Trust>,
+        mut targets: BTreeMap<&str, Target>,
+        options: Options,
+    ) -> io::Result<Running> {
+        let mut destinations = Vec::new();
+        for preview in self.previews.into_iter().filter(|p| !p.send.is_empty()) {
+            let target = targets.remove(preview.agency.id).ok_or_else(invalid)?;
+            destinations.push(Destination { preview, target });
+        }
+        schedule::start_recorded(trust, self.files, destinations, options, Some(self.session))
+    }
+}
+
+pub(crate) struct Session {
+    records: Records,
+    upload: Mutex<Upload>,
+    _locks: Vec<File>,
+}
+
+impl Session {
+    pub(crate) fn checkpoint(&self, agency: &str, path: &Path, status: Status) -> io::Result<()> {
+        let mut upload = self.upload.lock().map_err(|_| invalid())?;
+        let mut next = upload.clone();
+        let entry = next
+            .files
+            .get_mut(agency)
+            .and_then(|entries| entries.iter_mut().find(|e| e.path == path))
+            .ok_or_else(invalid)?;
+        entry.sent_ms = (status == Status::Sent).then(now_ms);
+        entry.status = status;
+        self.records.save(&mut next)?;
+        *upload = next;
+        Ok(())
+    }
+}
+
+impl From<&Outcome> for Status {
+    fn from(outcome: &Outcome) -> Self {
+        match outcome {
+            Outcome::Sent { .. } => Self::Sent,
+            Outcome::Stopped => Self::Pending,
+            Outcome::Failed(error) => match error.reason() {
+                "unconfirmed" => Self::Unconfirmed,
+                "cleanup" => Self::Cleanup,
+                code => Self::Failed(code.into()),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::tests::{batch, review};
+
+    #[test]
+    fn a_failed_start_checkpoint_cannot_leak_into_a_later_save() {
+        let (dir, records) = batch();
+        let reserved = review(&dir, &["adobe"], Mode::Remaining).reserve().unwrap();
+        let original = records.unfinished().unwrap().remove(0);
+        let path = records.path(original.id);
+        let [first, second] = &original.files["adobe"][..] else {
+            unreachable!()
+        };
+        let backup = path.with_extension("saved");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(
+            reserved
+                .session
+                .checkpoint("adobe", &first.path, Status::Unconfirmed)
+                .is_err()
+        );
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        reserved
+            .session
+            .checkpoint("adobe", &second.path, Status::Sent)
+            .unwrap();
+        let current = records.load(original.id).unwrap();
+        assert_eq!(current.files["adobe"][0].status, Status::Pending);
+        assert_eq!(current.files["adobe"][1].status, Status::Sent);
+        assert!(current.files["adobe"][1].sent_ms.is_some());
+    }
+}
