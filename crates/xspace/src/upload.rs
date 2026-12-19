@@ -65,15 +65,8 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     let previews = preview::preview(&scan.files, &vec![agencies; sources.len()]);
 
     let mut o = vec![out(Tone::Title, m.get("upload.title"))];
-    let problems = source_lines(m, &bases, &scan, &mut o);
-    if scan.files.is_empty() {
-        o.push(out(Tone::Warn, m.get("upload.no_files")));
-    } else {
-        for p in &previews {
-            o.push(out(Tone::Plain, ""));
-            agency_lines(m, &bases, &scan, p, &mut o);
-        }
-    }
+    let (lines, problems) = report(m, &bases, &scan, &previews);
+    o.extend(lines);
     o.push(out(Tone::Plain, ""));
     if req.dry_run {
         o.push(out(Tone::Dim, m.get("upload.dry_run")));
@@ -82,6 +75,28 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     }
     let rc = if problems || !req.dry_run { 2 } else { 0 };
     (o, rc)
+}
+
+/// What each source holds and what each agency would get, as the command line
+/// and the shell's details show it, and whether any source was wrong. `bases`
+/// are the sources' absolute paths.
+pub fn report(
+    m: &Messages,
+    bases: &[PathBuf],
+    scan: &Scan,
+    previews: &[AgencyPreview],
+) -> (Output, bool) {
+    let mut o = Vec::new();
+    let problems = source_lines(m, bases, scan, &mut o);
+    if scan.files.is_empty() {
+        o.push(out(Tone::Warn, m.get("upload.no_files")));
+    } else {
+        for p in previews {
+            o.push(out(Tone::Plain, ""));
+            agency_lines(m, bases, scan, p, &mut o);
+        }
+    }
+    (o, problems)
 }
 
 /// One line per source, and whether any source was wrong.

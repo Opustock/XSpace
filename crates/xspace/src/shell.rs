@@ -5,8 +5,8 @@
 //! The interactive shell: an input box under the output, which goes into the
 //! terminal's normal scrollback, and `/` opening the list of commands under the
 //! box. It draws inline, without taking over the screen, and the area under the
-//! output is only as tall as what it shows: the box and a hint, or the box and
-//! the list while it's open.
+//! output is only as tall as what it shows: the box and a hint, the box and the
+//! list while it's open, or a dialog such as `/upload` in the box's place.
 
 use std::{
     io::{self, Stdout},
@@ -27,7 +27,7 @@ use ratatui::{
         terminal::{disable_raw_mode, enable_raw_mode},
     },
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Paragraph, Widget, Wrap},
 };
@@ -36,78 +36,20 @@ use xspace_core::VERSION;
 use crate::{
     commands::{self, COMMANDS, Outcome},
     context::Ctx,
-    output::{self, ACCENT},
+    dialog::Dialog,
+    output::{self, Output},
+    ui::{self, Input, Styles, View},
 };
 
 /// The input box: one line of input between two borders.
 const BOX_HEIGHT: u16 = 3;
 /// The most commands the list shows at once.
-const LIST_ROWS: usize = 5;
+const LIST_ROWS: usize = 6;
 /// How long a first Ctrl+C on an empty line waits for the second.
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const PROMPT: &str = "› ";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-
-#[derive(Default)]
-pub struct Input {
-    text: String,
-    /// In characters, not bytes.
-    cursor: usize,
-}
-
-impl Input {
-    fn byte_index(&self) -> usize {
-        self.text
-            .char_indices()
-            .nth(self.cursor)
-            .map(|(i, _)| i)
-            .unwrap_or(self.text.len())
-    }
-
-    fn len(&self) -> usize {
-        self.text.chars().count()
-    }
-
-    pub fn insert(&mut self, c: char) {
-        let i = self.byte_index();
-        self.text.insert(i, c);
-        self.cursor += 1;
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor > 0 {
-            self.cursor -= 1;
-            let i = self.byte_index();
-            self.text.remove(i);
-        }
-    }
-
-    fn delete(&mut self) {
-        if self.cursor < self.len() {
-            let i = self.byte_index();
-            self.text.remove(i);
-        }
-    }
-
-    fn set(&mut self, text: &str) {
-        self.text = text.to_string();
-        self.cursor = self.len();
-    }
-
-    fn take(&mut self) -> String {
-        self.cursor = 0;
-        std::mem::take(&mut self.text)
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    fn before_cursor(&self) -> &str {
-        &self.text[..self.byte_index()]
-    }
-}
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
@@ -266,52 +208,6 @@ impl State {
     }
 }
 
-fn width(text: &str) -> usize {
-    Span::raw(text).width()
-}
-
-/// The part of the input that fits in `room` columns while keeping the cursor in view,
-/// and the cursor's column within it.
-fn visible(input: &Input, room: usize) -> (&str, usize) {
-    let text = input.text();
-    let before = input.before_cursor();
-    if width(before) < room {
-        return (text, width(before));
-    }
-    let mut start = 0;
-    for (i, _) in before.char_indices() {
-        if width(&before[i..]) < room {
-            start = i;
-            break;
-        }
-    }
-    (&text[start..], width(&before[start..]))
-}
-
-struct Styles {
-    accent: Style,
-    dim: Style,
-    warn: Style,
-}
-
-impl Styles {
-    fn new(color: bool) -> Styles {
-        if color {
-            Styles {
-                accent: Style::default().fg(ACCENT),
-                dim: Style::default().fg(Color::DarkGray),
-                warn: Style::default().fg(Color::Yellow),
-            }
-        } else {
-            Styles {
-                accent: Style::default(),
-                dim: Style::default(),
-                warn: Style::default(),
-            }
-        }
-    }
-}
-
 pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
     let s = Styles::new(color);
     let [input_area, below] =
@@ -320,8 +216,8 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
         .border_type(BorderType::Rounded)
         .border_style(s.accent);
     let inner = block.inner(input_area);
-    let room = (inner.width as usize).saturating_sub(width(PROMPT));
-    let (shown, cursor) = visible(&state.input, room);
+    let room = (inner.width as usize).saturating_sub(ui::width(PROMPT));
+    let (shown, cursor) = state.input.visible(room);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(PROMPT, s.accent),
@@ -330,7 +226,7 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
         .block(block),
         input_area,
     );
-    frame.set_cursor_position((inner.x + (width(PROMPT) + cursor) as u16, inner.y));
+    frame.set_cursor_position((inner.x + (ui::width(PROMPT) + cursor) as u16, inner.y));
 
     let list = state.matches();
     if list.is_empty() {
@@ -462,15 +358,35 @@ pub fn run(ctx: &mut Ctx) -> io::Result<()> {
     result
 }
 
+/// Prints what a dialog or a command said, with a blank line after it.
+fn show(term: &mut Term, output: &Output, color: bool) -> io::Result<()> {
+    if output.is_empty() {
+        return Ok(());
+    }
+    let mut lines: Vec<Line<'static>> = output.iter().map(|l| l.to_line(color)).collect();
+    lines.push(Line::raw(""));
+    print_above(term, lines)
+}
+
 fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
+    let styles = Styles::new(color);
     let mut state = State::default();
+    let mut dialog: Option<Dialog> = None;
     let mut height = area_height(&state);
     let mut term = open_terminal(height)?;
     welcome(&mut term, ctx, color)?;
     let mut armed = false;
     loop {
-        fit(&mut term, &mut height, area_height(&state))?;
-        term.draw(|frame| render(frame, &state, ctx, color))?;
+        let size = term.size()?;
+        let view: Option<View> = dialog.as_ref().map(|d| d.view(ctx, &styles, size.width));
+        let needed = view
+            .as_ref()
+            .map_or_else(|| area_height(&state), View::height);
+        fit(&mut term, &mut height, needed.min(size.height.max(1)))?;
+        match view {
+            Some(view) => term.draw(|frame| view.draw(frame, &styles))?,
+            None => term.draw(|frame| render(frame, &state, ctx, color))?,
+        };
         // Wake up now and then only to let the "press Ctrl+C again" hint expire.
         while !event::poll(Duration::from_millis(250))? {
             if armed && !state.exit_armed() {
@@ -482,27 +398,47 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
             continue;
         }
         match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => match state.on_key(key) {
-                Action::None => {}
-                Action::Exit => break,
-                Action::Run(line) => {
-                    // Close the list first, so the output lands right above the box.
-                    fit(&mut term, &mut height, area_height(&state))?;
-                    let mut lines = vec![echo(&line, color)];
-                    match commands::run_line(ctx, &line) {
-                        Outcome::Exit => {
-                            print_above(&mut term, lines)?;
-                            break;
-                        }
-                        Outcome::Show(output) => {
-                            lines.extend(output.iter().map(|l| l.to_line(color)));
-                            lines.push(Line::raw(""));
-                            print_above(&mut term, lines)?;
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                if let Some(open) = dialog.as_mut() {
+                    let step = open.on_key(ctx, key);
+                    if step.close {
+                        dialog = None;
+                    }
+                    show(&mut term, &step.print, color)?;
+                    continue;
+                }
+                match state.on_key(key) {
+                    Action::None => {}
+                    Action::Exit => break,
+                    Action::Run(line) => {
+                        // Close the list first, so the output lands right above the box.
+                        fit(&mut term, &mut height, area_height(&state))?;
+                        let mut lines = vec![echo(&line, color)];
+                        match commands::run_line(ctx, &line) {
+                            Outcome::Exit => {
+                                print_above(&mut term, lines)?;
+                                break;
+                            }
+                            Outcome::Show(output) => {
+                                lines.extend(output.iter().map(|l| l.to_line(color)));
+                                lines.push(Line::raw(""));
+                                print_above(&mut term, lines)?;
+                            }
+                            Outcome::Open(open) => {
+                                print_above(&mut term, lines)?;
+                                dialog = Some(Dialog::open(ctx, open));
+                            }
                         }
                     }
                 }
+            }
+            Event::Paste(text) => match dialog.as_mut() {
+                Some(open) => {
+                    let step = open.on_paste(ctx, &text);
+                    show(&mut term, &step.print, color)?;
+                }
+                None => state.paste(&text),
             },
-            Event::Paste(text) => state.paste(&text),
             Event::Resize(..) => term.autoresize()?,
             _ => {}
         }
@@ -549,8 +485,9 @@ mod tests {
     #[test]
     fn enter_runs_the_command_picked_in_the_list() {
         let mut s = typed("/");
-        s.on_key(key(KeyCode::Down));
-        s.on_key(key(KeyCode::Down));
+        for _ in 0..3 {
+            s.on_key(key(KeyCode::Down));
+        }
         assert_eq!(s.on_key(key(KeyCode::Enter)), Action::Run("/doctor".into()));
         assert_eq!(s.input.text(), "");
         let mut s = typed("/settings language id");
@@ -614,8 +551,8 @@ mod tests {
     #[test]
     fn long_input_keeps_the_cursor_in_view() {
         let s = typed("/settings language indonesian-but-much-longer-than-the-box");
-        let (shown, col) = visible(&s.input, 20);
-        assert!(width(shown) >= col && col < 20);
+        let (shown, col) = s.input.visible(20);
+        assert!(ui::width(shown) >= col && col < 20);
         assert!(s.input.text().ends_with(shown));
     }
 

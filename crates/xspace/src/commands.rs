@@ -24,9 +24,10 @@ use crate::{
 /// The shell's commands with the key of their description, in the order `/help` lists them.
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "cmd.help"),
-    ("/about", "cmd.about"),
-    ("/doctor", "cmd.doctor"),
+    ("/upload", "cmd.upload"),
     ("/settings", "cmd.settings"),
+    ("/doctor", "cmd.doctor"),
+    ("/about", "cmd.about"),
     ("/exit", "cmd.exit"),
 ];
 
@@ -41,7 +42,17 @@ pub const LONG_VERSION: &str = concat!(
 
 pub enum Outcome {
     Show(Output),
+    /// Open a dialog in place of the input box.
+    Open(Open),
     Exit,
+}
+
+/// The dialogs a command can open.
+#[derive(Debug, PartialEq)]
+pub enum Open {
+    Settings,
+    /// With the text that followed `/upload`, which may hold paths.
+    Upload(String),
 }
 
 /// Runs a line typed in the shell.
@@ -56,6 +67,10 @@ pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
     let mut parts = rest.split_whitespace();
     let name = parts.next().unwrap_or("").to_ascii_lowercase();
     let args: Vec<String> = parts.map(str::to_string).collect();
+    // A path can hold several spaces in a row, so `/upload` takes the rest as typed.
+    let rest_of_line = rest
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, r)| r.trim());
     let known = COMMANDS.iter().any(|(n, _)| n[1..] == name) || name == "quit" || name.is_empty();
     // Only a known command's name is logged: anything else typed could be a path or a name.
     ctx.log.event(
@@ -66,7 +81,9 @@ pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
         "" | "help" => Outcome::Show(help(ctx)),
         "about" => Outcome::Show(about(ctx)),
         "doctor" => Outcome::Show(doctor(ctx, true).0),
+        "settings" if args.is_empty() => Outcome::Open(Open::Settings),
         "settings" => Outcome::Show(settings(ctx, &args).0),
+        "upload" => Outcome::Open(Open::Upload(rest_of_line.to_string())),
         "exit" | "quit" => Outcome::Exit,
         _ => Outcome::Show(vec![out(
             Tone::Warn,
@@ -115,6 +132,10 @@ pub fn needs_terminal(ctx: &Ctx) -> Output {
         out(Tone::Plain, "  xspace about"),
         out(Tone::Plain, "  xspace doctor"),
         out(Tone::Plain, "  xspace settings"),
+        out(
+            Tone::Plain,
+            "  xspace upload <folder> --to <agency> --dry-run",
+        ),
     ]
 }
 
@@ -417,6 +438,27 @@ mod tests {
         assert!(text(&o).contains("/nope"));
         assert!(matches!(run_line(&mut c, "/exit"), Outcome::Exit));
         assert!(matches!(run_line(&mut c, "/QUIT"), Outcome::Exit));
+    }
+
+    #[test]
+    fn upload_and_settings_open_their_dialogs() {
+        let mut c = ctx();
+        let Outcome::Open(open) = run_line(&mut c, "/upload ~/My  Photos ") else {
+            panic!("expected a dialog")
+        };
+        assert_eq!(open, Open::Upload("~/My  Photos".into()));
+        let Outcome::Open(open) = run_line(&mut c, "/upload") else {
+            panic!("expected a dialog")
+        };
+        assert_eq!(open, Open::Upload(String::new()));
+        assert!(matches!(
+            run_line(&mut c, "/settings"),
+            Outcome::Open(Open::Settings)
+        ));
+        assert!(matches!(
+            run_line(&mut c, "/settings language"),
+            Outcome::Show(_)
+        ));
     }
 
     #[test]

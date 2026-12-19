@@ -49,6 +49,17 @@ pub fn display(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// A path as people type it, with `~` for the home folder.
+pub fn expand_home(text: &str) -> PathBuf {
+    if let Some(rest) = text.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest.trim_start_matches(['/', '\\']));
+    }
+    PathBuf::from(text)
+}
+
 /// Creates a folder that only its owner can open (0700 on macOS and Linux).
 /// The folder will hold the names of agency accounts and files.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
@@ -123,6 +134,18 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_home_folder_is_expanded_only_at_the_start() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(
+            expand_home("~/Downloads/UP"),
+            home.join("Downloads").join("UP")
+        );
+        assert_eq!(expand_home("~other/x"), PathBuf::from("~other/x"));
+        assert_eq!(expand_home("a/~/b"), PathBuf::from("a/~/b"));
     }
 
     #[test]

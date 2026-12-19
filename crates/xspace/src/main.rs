@@ -6,9 +6,13 @@
 
 mod commands;
 mod context;
+mod dialog;
 mod output;
+mod settings_ui;
 mod shell;
+mod ui;
 mod upload;
+mod upload_ui;
 
 use std::{io::IsTerminal, panic::PanicHookInfo, path::PathBuf, process::ExitCode, time::Instant};
 

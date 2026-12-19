@@ -10,3 +10,5 @@ All notable changes to XSpace are recorded here. The format follows
 - English and Indonesian, following your system's language until you choose one.
 - `xspace upload <folders> --to <agencies> --dry-run` shows which files Adobe Stock, Dreamstime, Shutterstock and
   Vecteezy would take, and why the others would stay behind.
+- In the shell, `/upload` takes you from choosing folders and their agencies to a check of what each agency would
+  get, and `/settings` opens as a panel.
