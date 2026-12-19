@@ -1,0 +1,19 @@
+# Build output
+/target/
+
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Logs and crash reports name the machine and its user
+*.log
+
+# Secrets and signing material
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
+*.p8
