@@ -5,7 +5,7 @@
 //! Settings in `config.toml`. Reading never fails: a missing or broken file
 //! gives the defaults, and `/doctor` says why.
 
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,21 @@ impl LanguageSetting {
 #[serde(default)]
 pub struct Config {
     pub language: LanguageSetting,
+    /// Agency accounts by agency id. Their passwords live in the system's
+    /// credential store, never here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, Account>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub username: String,
+    /// The server, when it isn't the one XSpace knows for the agency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +70,10 @@ pub enum LoadStatus {
 }
 
 const HEADER: &str = "\
-# XSpace settings. Change them with /settings, or edit this file.
+# XSpace settings. Change them with /settings and /accounts, or edit this file.
 # language: auto (follow the system), en or id.
+# [accounts.<agency>]: username, and host and port when they differ from XSpace's.
+# Passwords are never kept here: they're in the system's credential store.
 
 ";
 
@@ -78,6 +95,26 @@ pub fn load(dir: &Path) -> (Config, LoadStatus) {
             }
         },
     }
+}
+
+#[derive(Debug)]
+pub enum UpdateError {
+    /// The file is there but can't be read; writing would lose what's in it.
+    Unreadable(String),
+    Write(io::Error),
+}
+
+/// Changes the settings on disk: reads the file again, so a change another
+/// window made meanwhile isn't lost, applies `change`, and writes it back.
+/// A file that can't be read is left alone. Returns the settings as written.
+pub fn update(dir: &Path, change: impl FnOnce(&mut Config)) -> Result<Config, UpdateError> {
+    let (mut config, status) = load(dir);
+    if let LoadStatus::Unreadable(reason) = status {
+        return Err(UpdateError::Unreadable(reason));
+    }
+    change(&mut config);
+    save(dir, &config).map_err(UpdateError::Write)?;
+    Ok(config)
 }
 
 pub fn save(dir: &Path, config: &Config) -> io::Result<()> {
@@ -102,15 +139,65 @@ mod tests {
     #[test]
     fn saved_settings_load_back() {
         let t = TempDir::new();
-        let config = Config {
+        let mut config = Config {
             language: LanguageSetting::Id,
+            ..Config::default()
         };
+        config.accounts.insert(
+            "vecteezy".into(),
+            Account {
+                username: "someone".into(),
+                host: Some("sftp.example.com".into()),
+                port: Some(2222),
+            },
+        );
+        config.accounts.insert(
+            "shutterstock".into(),
+            Account {
+                username: "other".into(),
+                ..Account::default()
+            },
+        );
         save(&t.0, &config).unwrap();
         assert_eq!(load(&t.0), (config, LoadStatus::Loaded));
+        let text = fs::read_to_string(paths::config_file(&t.0)).unwrap();
+        assert!(text.starts_with("# XSpace settings."), "{text}");
         assert!(
-            fs::read_to_string(paths::config_file(&t.0))
-                .unwrap()
-                .starts_with("# XSpace settings.")
+            text.contains("[accounts.shutterstock]\nusername = \"other\"\n"),
+            "{text}"
+        );
+        assert!(!text.contains("password"), "{text}");
+    }
+
+    #[test]
+    fn updates_keep_what_another_window_wrote_and_leave_a_broken_file_alone() {
+        let t = TempDir::new();
+        save(&t.0, &Config::default()).unwrap();
+        // Another window adds an account after this one loaded the settings.
+        update(&t.0, |c| {
+            c.accounts.insert(
+                "vecteezy".into(),
+                Account {
+                    username: "someone".into(),
+                    ..Account::default()
+                },
+            );
+        })
+        .unwrap();
+        let written = update(&t.0, |c| c.language = LanguageSetting::Id).unwrap();
+        assert!(written.accounts.contains_key("vecteezy"));
+        assert_eq!(load(&t.0).0, written);
+
+        let broken = "username = 12345\n[accounts.dreamstime]\nusername = 12345\n";
+        fs::write(paths::config_file(&t.0), broken).unwrap();
+        let result = update(&t.0, |c| c.language = LanguageSetting::En);
+        assert!(
+            matches!(result, Err(UpdateError::Unreadable(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(paths::config_file(&t.0)).unwrap(),
+            broken
         );
     }
 

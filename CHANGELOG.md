@@ -12,3 +12,5 @@ All notable changes to XSpace are recorded here. The format follows
   Vecteezy would take, and why the others would stay behind.
 - In the shell, `/upload` takes you from choosing folders and their agencies to a check of what each agency would
   get, and `/settings` opens as a panel.
+- `/accounts` and `xspace accounts` keep each agency's username and server in the settings, and its password in
+  the system's credential store.

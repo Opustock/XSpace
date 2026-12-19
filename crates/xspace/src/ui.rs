@@ -88,6 +88,25 @@ pub fn spread(left: &str, right: &str, cols: usize) -> String {
     format!("{left}{}{right}", " ".repeat(gap))
 }
 
+/// The character a key types, if it types one. Windows reports AltGr, which
+/// types `@`, `\\`, `{` and `€` on many layouts, as Ctrl+Alt, so that counts as
+/// typing too.
+pub fn typed_char(key: &KeyEvent) -> Option<char> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Char(c) if !ctrl || alt => Some(c),
+        _ => None,
+    }
+}
+
+/// A shortcut with Ctrl alone, not the Ctrl+Alt of AltGr.
+pub fn is_ctrl(key: &KeyEvent, c: char) -> bool {
+    key.code == KeyCode::Char(c)
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+}
+
 /// One line of text being edited, with a cursor counted in characters.
 #[derive(Default)]
 pub struct Input {
@@ -149,14 +168,23 @@ impl Input {
 
     /// The editing keys every text field shares. False for a key it leaves alone.
     pub fn edit(&mut self, key: KeyEvent) -> bool {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if is_ctrl(&key, 'a') {
+            self.cursor = 0;
+            return true;
+        }
+        if is_ctrl(&key, 'e') {
+            self.cursor = self.len();
+            return true;
+        }
+        if is_ctrl(&key, 'u') {
+            self.take();
+            return true;
+        }
+        if let Some(c) = typed_char(&key) {
+            self.insert(c);
+            return true;
+        }
         match key.code {
-            KeyCode::Char('a') if ctrl => self.cursor = 0,
-            KeyCode::Char('e') if ctrl => self.cursor = self.len(),
-            KeyCode::Char('u') if ctrl => {
-                self.take();
-            }
-            KeyCode::Char(c) if !ctrl => self.insert(c),
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => self.delete(),
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
@@ -523,6 +551,142 @@ impl Grid {
     }
 }
 
+/// A labeled line of input in a form.
+pub struct Field {
+    pub label: String,
+    pub input: Input,
+    /// Shown as dots, as passwords are.
+    pub masked: bool,
+    /// Shown dim while the field is empty.
+    pub placeholder: String,
+}
+
+impl Field {
+    pub fn new(label: impl Into<String>, text: &str) -> Field {
+        let mut input = Input::default();
+        input.set(text);
+        Field {
+            label: label.into(),
+            input,
+            masked: false,
+            placeholder: String::new(),
+        }
+    }
+
+    pub fn masked(mut self) -> Field {
+        self.masked = true;
+        self
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Field {
+        self.placeholder = text.into();
+        self
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum FormKey {
+    None,
+    Submit,
+    Cancel,
+}
+
+/// Fields one under the other with a "save" line after them: ↑↓ or Tab move
+/// between them, Enter goes to the next one and, on the last line, submits.
+pub struct Form {
+    pub fields: Vec<Field>,
+    focus: usize,
+}
+
+impl Form {
+    pub fn new(fields: Vec<Field>) -> Form {
+        Form { fields, focus: 0 }
+    }
+
+    pub fn value(&self, i: usize) -> &str {
+        self.fields[i].input.text()
+    }
+
+    pub fn on_key(&mut self, key: KeyEvent) -> FormKey {
+        let n = self.fields.len();
+        match key.code {
+            KeyCode::Esc => return FormKey::Cancel,
+            KeyCode::Up | KeyCode::BackTab => self.focus = (self.focus + n) % (n + 1),
+            KeyCode::Down | KeyCode::Tab => self.focus = (self.focus + 1) % (n + 1),
+            KeyCode::Enter if self.focus == n => return FormKey::Submit,
+            KeyCode::Enter => self.focus += 1,
+            _ if self.focus < n => {
+                self.fields[self.focus].input.edit(key);
+            }
+            _ => {}
+        }
+        FormKey::None
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if let Some(field) = self.fields.get_mut(self.focus) {
+            for c in text.chars().filter(|c| *c != '\n' && *c != '\r') {
+                field.input.insert(c);
+            }
+        }
+    }
+
+    /// The form's lines and, when a field has the focus, where its cursor is.
+    pub fn lines(
+        &self,
+        s: &Styles,
+        cols: usize,
+        save: &str,
+    ) -> (Vec<Line<'static>>, Option<(u16, u16)>) {
+        let label_width = self
+            .fields
+            .iter()
+            .map(|f| width(&f.label))
+            .max()
+            .unwrap_or(0)
+            + 2;
+        let mut lines = Vec::new();
+        let mut cursor = None;
+        for (i, field) in self.fields.iter().enumerate() {
+            let here = self.focus == i;
+            let mark = if here { "› " } else { "  " };
+            let lead = format!("{mark}{:<label_width$}", field.label);
+            let room = cols.saturating_sub(width(&lead) + 1);
+            let label_style = if here { s.selected() } else { Style::default() };
+            let mut spans = vec![Span::styled(lead.clone(), label_style)];
+            if field.input.text().is_empty() && !field.placeholder.is_empty() {
+                spans.push(Span::styled(field.placeholder.clone(), s.dim));
+                if here {
+                    cursor = Some((i as u16, width(&lead) as u16));
+                }
+            } else if field.masked {
+                let dots = "•".repeat(field.input.len().min(room));
+                if here {
+                    cursor = Some((
+                        i as u16,
+                        (width(&lead) + field.input.cursor.min(room)) as u16,
+                    ));
+                }
+                spans.push(Span::raw(dots));
+            } else {
+                let (shown, col) = field.input.visible(room);
+                if here {
+                    cursor = Some((i as u16, (width(&lead) + col) as u16));
+                }
+                spans.push(Span::raw(shown.to_string()));
+            }
+            lines.push(Line::from(spans));
+        }
+        let here = self.focus == self.fields.len();
+        let style = if here { s.selected() } else { Style::default() };
+        lines.push(Line::styled(
+            format!("{}{save}", if here { "› " } else { "  " }),
+            style,
+        ));
+        (lines, cursor)
+    }
+}
+
 /// How many suggestions a path field shows under itself.
 pub const SUGGESTIONS: usize = 4;
 
@@ -798,6 +962,47 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn altgr_types_its_character_and_ctrl_alone_is_a_shortcut() {
+        let altgr = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let mut input = Input::default();
+        for c in ['p', '@', 'w', '\\', '€', 'a'] {
+            assert!(input.edit(if c.is_ascii_lowercase() && c != 'a' {
+                key(KeyCode::Char(c))
+            } else {
+                altgr(c)
+            }));
+        }
+        assert_eq!(input.text(), "p@w\\€a");
+        input.edit(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert_eq!(input.cursor, 0, "Ctrl+A goes to the start");
+        input.edit(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn a_form_masks_and_moves_between_fields() {
+        let mut form = Form::new(vec![
+            Field::new("Username", "me"),
+            Field::new("Password", "").masked(),
+        ]);
+        form.on_key(key(KeyCode::Down));
+        for c in "hunter2".chars() {
+            form.on_key(key(KeyCode::Char(c)));
+        }
+        let (lines, cursor) = form.lines(&Styles::new(false), 60, "Save");
+        let text = text_of(&lines);
+        assert!(
+            text.contains("•••••••") && !text.contains("hunter2"),
+            "{text}"
+        );
+        assert_eq!(cursor.map(|(line, _)| line), Some(1));
+        assert_eq!(form.value(1), "hunter2");
+        assert_eq!(form.on_key(key(KeyCode::Enter)), FormKey::None);
+        assert_eq!(form.on_key(key(KeyCode::Enter)), FormKey::Submit);
+        assert_eq!(form.on_key(key(KeyCode::Esc)), FormKey::Cancel);
     }
 
     #[test]

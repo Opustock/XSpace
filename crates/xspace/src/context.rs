@@ -3,12 +3,13 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! What a run of XSpace knows: its folder, its settings, the language it
-//! speaks and its log.
+//! speaks, its log, and where agency passwords are.
 
 use std::path::PathBuf;
 
 use xspace_core::{
     config::{self, Config, LanguageSetting, LoadStatus},
+    credentials::{self, MemoryStore, Store, SystemStore},
     i18n::{self, Lang, Messages},
     log::Log,
     paths,
@@ -24,12 +25,29 @@ pub struct Ctx {
     pub lang_override: Option<LanguageSetting>,
     pub msgs: Messages,
     pub log: Log,
+    /// The system's credential store once `load` has set it up; memory before,
+    /// so tests never reach the store of the machine they run on.
+    pub store: Box<dyn Store>,
+    /// Passwords kept for this session only, when the system has no store.
+    pub session: MemoryStore,
+}
+
+/// Where an account's password is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PasswordState {
+    Saved,
+    ThisSession,
+    Missing,
+    /// The store couldn't be asked; its message.
+    Unreachable(String),
 }
 
 impl Ctx {
-    /// The context for this run, from the system.
+    /// The context for this run, from the system, with its credential store.
     pub fn load(lang_override: Option<LanguageSetting>) -> Ctx {
-        Ctx::new(paths::config_dir(), i18n::system_locale(), lang_override)
+        let mut ctx = Ctx::new(paths::config_dir(), i18n::system_locale(), lang_override);
+        ctx.store = Box::new(SystemStore);
+        ctx
     }
 
     pub fn new(
@@ -52,6 +70,23 @@ impl Ctx {
             lang_override,
             msgs,
             log,
+            store: Box::new(MemoryStore::default()),
+            session: MemoryStore::default(),
+        }
+    }
+
+    pub fn password_state(&self, agency: &str, username: &str) -> PasswordState {
+        let key = credentials::account_key(agency, username);
+        let stored = self.store.get(&key);
+        if let Ok(Some(_)) = stored {
+            return PasswordState::Saved;
+        }
+        if let Ok(Some(_)) = self.session.get(&key) {
+            return PasswordState::ThisSession;
+        }
+        match stored {
+            Err(error) => PasswordState::Unreachable(error),
+            _ => PasswordState::Missing,
         }
     }
 

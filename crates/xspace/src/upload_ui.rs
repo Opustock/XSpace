@@ -9,7 +9,7 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use ratatui::{
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    crossterm::event::{KeyCode, KeyEvent},
     style::Style,
     text::Line,
 };
@@ -21,6 +21,7 @@ use xspace_upload::{
 };
 
 use crate::{
+    accounts,
     context::Ctx,
     output::{Tone, out},
     ui::{self, FieldKey, Grid, GridKey, Item, Menu, PathField, Pick, Step, Styles, View},
@@ -54,6 +55,8 @@ pub struct UploadWizard {
     scan: Scan,
     /// For each source, whether it goes to each agency in `AGENCIES`.
     targets: Vec<Vec<bool>>,
+    /// The agencies the grid shows, as indexes into `AGENCIES`: those with an account.
+    columns: Vec<usize>,
     cursor: usize,
     field: Option<PathField>,
     notice: Option<(Tone, String)>,
@@ -70,6 +73,7 @@ impl UploadWizard {
             sources: Vec::new(),
             scan: Scan::default(),
             targets: Vec::new(),
+            columns: Vec::new(),
             cursor: 0,
             field: None,
             notice: None,
@@ -209,7 +213,6 @@ impl UploadWizard {
         }
         let rows = self.rows();
         self.cursor = self.cursor.min(rows.len() - 1);
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, rows[self.cursor]) {
             (KeyCode::Esc, _) => return Step::close(),
             (KeyCode::Up, _) => self.cursor = (self.cursor + rows.len() - 1) % rows.len(),
@@ -229,7 +232,7 @@ impl UploadWizard {
                 self.scan = scan::scan(&self.sources);
             }
             // Typing anywhere starts a path.
-            (KeyCode::Char(c), _) if !ctrl && c != ' ' => {
+            (KeyCode::Char(c), _) if ui::typed_char(&key).is_some() && c != ' ' => {
                 self.field = Some(PathField::new(&c.to_string()));
                 self.notice = None;
             }
@@ -243,15 +246,42 @@ impl UploadWizard {
             self.notice = Some((Tone::Warn, ctx.msgs.get("upload.ui.no_files").into()));
             return;
         }
+        self.columns = (0..AGENCIES.len())
+            .filter(|&j| accounts::account(ctx, &AGENCIES[j]).is_some())
+            .collect();
+        if self.columns.is_empty() {
+            self.notice = Some((Tone::Warn, ctx.msgs.get("upload.ui.no_accounts").into()));
+            return;
+        }
         let rows = self
             .sources
             .iter()
             .map(|s| paths::display(&s.path))
             .collect();
-        let cols = AGENCIES.iter().map(|a| a.name.to_string()).collect();
-        self.grid = Some(Grid::new(rows, cols, self.targets.clone()));
+        let cols = self
+            .columns
+            .iter()
+            .map(|&j| AGENCIES[j].name.to_string())
+            .collect();
+        let checked = self
+            .targets
+            .iter()
+            .map(|row| self.columns.iter().map(|&j| row[j]).collect())
+            .collect();
+        self.grid = Some(Grid::new(rows, cols, checked));
         self.screen = Screen::Targets;
         self.notice = None;
+    }
+
+    /// Takes the grid's checkboxes back into `targets`.
+    fn keep_checks(&mut self) {
+        if let Some(grid) = &self.grid {
+            for (row, checks) in self.targets.iter_mut().zip(&grid.checked) {
+                for (&j, &on) in self.columns.iter().zip(checks) {
+                    row[j] = on;
+                }
+            }
+        }
     }
 
     fn targets_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
@@ -261,7 +291,7 @@ impl UploadWizard {
         match grid.on_key(key) {
             GridKey::None => {}
             GridKey::Back => {
-                self.targets = grid.checked.clone();
+                self.keep_checks();
                 self.screen = Screen::Sources;
                 self.notice = None;
             }
@@ -269,7 +299,7 @@ impl UploadWizard {
                 self.notice = Some((Tone::Warn, ctx.msgs.get("upload.ui.no_agency").into()));
             }
             GridKey::Next => {
-                self.targets = grid.checked.clone();
+                self.keep_checks();
                 self.review = review_menu(ctx);
                 self.screen = Screen::Review;
                 self.notice = None;
@@ -486,8 +516,55 @@ mod tests {
         out
     }
 
+    /// A context with an account for every agency, so the grid shows them all.
     fn ctx() -> Ctx {
-        Ctx::new(None, Some("en_US".into()), None)
+        let mut ctx = Ctx::new(None, Some("en_US".into()), None);
+        for agency in AGENCIES {
+            ctx.config.accounts.insert(
+                agency.id.into(),
+                xspace_core::config::Account {
+                    username: "someone".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        ctx
+    }
+
+    #[test]
+    fn the_grid_shows_only_agencies_with_an_account() {
+        let t = batch();
+        let mut ctx = ctx();
+        let text = t.0.join("SS").display().to_string();
+        ctx.config.accounts.clear();
+        let mut w = UploadWizard::new(&ctx, &text);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Sources);
+        assert!(
+            screen(&w, &ctx).contains("No agency accounts yet. Add them with /accounts first.")
+        );
+        ctx.config.accounts.insert(
+            "vecteezy".into(),
+            xspace_core::config::Account {
+                username: "someone".into(),
+                ..Default::default()
+            },
+        );
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Targets);
+        let shown = screen(&w, &ctx);
+        assert!(
+            shown.contains("[ ] Vecteezy") && !shown.contains("Shutterstock"),
+            "{shown}"
+        );
+        w.on_key(&ctx, key(KeyCode::Char(' ')));
+        w.on_key(&ctx, key(KeyCode::Down));
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Review);
+        assert_eq!(
+            w.chosen()[0].iter().map(|a| a.id).collect::<Vec<_>>(),
+            ["vecteezy"]
+        );
     }
 
     fn screen(w: &UploadWizard, ctx: &Ctx) -> String {

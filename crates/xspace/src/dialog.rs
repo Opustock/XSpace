@@ -7,6 +7,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::{
+    accounts_ui::AccountsPanel,
     commands::Open,
     context::Ctx,
     settings_ui::SettingsPanel,
@@ -15,6 +16,7 @@ use crate::{
 };
 
 pub enum Dialog {
+    Accounts(AccountsPanel),
     Settings(SettingsPanel),
     Upload(Box<UploadWizard>),
 }
@@ -22,6 +24,7 @@ pub enum Dialog {
 impl Dialog {
     pub fn open(ctx: &Ctx, open: Open) -> Dialog {
         match open {
+            Open::Accounts => Dialog::Accounts(AccountsPanel::new(ctx)),
             Open::Settings => Dialog::Settings(SettingsPanel::new(ctx)),
             Open::Upload(text) => Dialog::Upload(Box::new(UploadWizard::new(ctx, &text))),
         }
@@ -33,6 +36,7 @@ impl Dialog {
             return Step::close();
         }
         match self {
+            Dialog::Accounts(panel) => panel.on_key(ctx, key),
             Dialog::Settings(panel) => panel.on_key(ctx, key),
             Dialog::Upload(wizard) => wizard.on_key(ctx, key),
         }
@@ -40,6 +44,7 @@ impl Dialog {
 
     pub fn on_paste(&mut self, ctx: &Ctx, text: &str) -> Step {
         match self {
+            Dialog::Accounts(panel) => panel.on_paste(text),
             Dialog::Settings(_) => Step::stay(),
             Dialog::Upload(wizard) => wizard.on_paste(ctx, text),
         }
@@ -47,6 +52,7 @@ impl Dialog {
 
     pub fn view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
         match self {
+            Dialog::Accounts(panel) => panel.view(ctx, s, cols),
             Dialog::Settings(panel) => panel.view(ctx, s),
             Dialog::Upload(wizard) => wizard.view(ctx, s, cols),
         }

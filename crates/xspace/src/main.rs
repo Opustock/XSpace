@@ -4,6 +4,8 @@
 
 //! `xspace`: the shell when run in a terminal, or one command for scripts.
 
+mod accounts;
+mod accounts_ui;
 mod commands;
 mod context;
 mod dialog;
@@ -47,6 +49,11 @@ enum Command {
     Doctor,
     /// Show the settings, or change one: xspace settings language auto|en|id
     Settings { args: Vec<String> },
+    /// List the agency accounts, or add or remove one
+    Accounts {
+        #[command(subcommand)]
+        action: Option<AccountsAction>,
+    },
     /// Preview an upload: which files each agency would take, and why the rest wouldn't
     Upload {
         /// Folders or files to send
@@ -64,6 +71,25 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum AccountsAction {
+    /// Add or change an agency's account. The password is asked for without showing it.
+    Add {
+        /// adobe, dreamstime, shutterstock or vecteezy
+        agency: String,
+        #[arg(long)]
+        username: Option<String>,
+        /// host or host:port, when it isn't the agency's usual server
+        #[arg(long, value_name = "HOST[:PORT]")]
+        server: Option<String>,
+        /// Read the password from stdin, for scripts
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Remove an agency's account and its password
+    Remove { agency: String },
+}
+
 fn parse_lang(value: &str) -> Result<LanguageSetting, String> {
     LanguageSetting::parse(value).ok_or_else(|| "choose auto, en or id".to_string())
 }
@@ -79,6 +105,7 @@ fn main() -> ExitCode {
         Some(Command::Doctor) => "doctor",
         Some(Command::Settings { .. }) => "settings",
         Some(Command::Upload { .. }) => "upload",
+        Some(Command::Accounts { .. }) => "accounts",
     };
     ctx.log.event(
         "run",
@@ -106,6 +133,22 @@ fn main() -> ExitCode {
             let (out, ok) = commands::settings(&mut ctx, &args);
             output::print(&out, color);
             u8::from(!ok)
+        }
+        Some(Command::Accounts { action }) => {
+            let (out, rc) = match action {
+                None => (accounts::list(&ctx), 0),
+                Some(AccountsAction::Add {
+                    agency,
+                    username,
+                    server,
+                    password_stdin,
+                }) => accounts::add_command(&mut ctx, &agency, username, server, password_stdin),
+                Some(AccountsAction::Remove { agency }) => {
+                    accounts::remove_command(&mut ctx, &agency)
+                }
+            };
+            output::print(&out, color);
+            rc
         }
         Some(Command::Upload {
             sources,

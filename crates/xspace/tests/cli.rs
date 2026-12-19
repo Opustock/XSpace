@@ -329,3 +329,74 @@ fn upload_without_dry_run_sends_nothing_yet() {
         stdout(&o)
     );
 }
+
+// Only paths that never reach the system's credential store: tests must not
+// write to the Keychain of the machine they run on.
+#[test]
+fn accounts_lists_each_agency_and_how_to_add_one() {
+    let t = TempDir::new();
+    let o = xspace(&t.0, &["accounts"]);
+    assert_eq!(o.status.code(), Some(0));
+    let text = stdout(&o);
+    assert!(text.contains("Agency accounts"), "{text}");
+    assert!(text.contains("Shutterstock: not set"), "{text}");
+    assert!(text.contains("xspace accounts add <agency>"), "{text}");
+}
+
+#[test]
+fn accounts_add_needs_a_password_it_can_read() {
+    let t = TempDir::new();
+    let o = xspace(
+        &t.0,
+        &["accounts", "add", "vecteezy", "--username", "someone"],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("Give the password with --password-stdin"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(!t.0.join("config.toml").exists());
+    let o = xspace(&t.0, &["accounts", "add", "pixta", "--username", "x"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("There's no agency pixta"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn an_empty_password_from_stdin_is_refused() {
+    let t = TempDir::new();
+    let o = xspace(
+        &t.0,
+        &[
+            "accounts",
+            "add",
+            "vecteezy",
+            "--username",
+            "someone",
+            "--password-stdin",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        stdout(&o).contains("Fill in the password."),
+        "{}",
+        stdout(&o)
+    );
+    assert!(!t.0.join("config.toml").exists());
+}
+
+#[test]
+fn accounts_remove_says_when_there_is_nothing_to_remove() {
+    let t = TempDir::new();
+    let o = xspace(&t.0, &["accounts", "remove", "dreamstime"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stdout(&o).contains("There's no Dreamstime account to remove."),
+        "{}",
+        stdout(&o)
+    );
+}

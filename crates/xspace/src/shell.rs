@@ -44,7 +44,7 @@ use crate::{
 /// The input box: one line of input between two borders.
 const BOX_HEIGHT: u16 = 3;
 /// The most commands the list shows at once.
-const LIST_ROWS: usize = 6;
+const LIST_ROWS: usize = 7;
 /// How long a first Ctrl+C on an empty line waits for the second.
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const PROMPT: &str = "› ";
@@ -127,7 +127,9 @@ impl State {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Ctrl+Alt is AltGr on Windows, which types characters rather than shortcuts.
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT);
         let is_ctrl_c = ctrl && key.code == KeyCode::Char('c');
         if !is_ctrl_c {
             self.exit_armed_at = None;
@@ -485,7 +487,7 @@ mod tests {
     #[test]
     fn enter_runs_the_command_picked_in_the_list() {
         let mut s = typed("/");
-        for _ in 0..3 {
+        for _ in 0..4 {
             s.on_key(key(KeyCode::Down));
         }
         assert_eq!(s.on_key(key(KeyCode::Enter)), Action::Run("/doctor".into()));
@@ -536,6 +538,16 @@ mod tests {
         s.on_key(ctrl('c'));
         s.on_key(key(KeyCode::Char('x')));
         assert!(!s.exit_armed(), "typing disarms the exit");
+    }
+
+    #[test]
+    fn altgr_types_into_the_box_instead_of_clearing_it() {
+        let mut s = typed("/upload C:");
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        s.on_key(KeyEvent::new(KeyCode::Char('\\'), altgr));
+        s.on_key(KeyEvent::new(KeyCode::Char('c'), altgr));
+        assert_eq!(s.input.text(), "/upload C:\\c");
+        assert!(!s.exit_armed());
     }
 
     #[test]

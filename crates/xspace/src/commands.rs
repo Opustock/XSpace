@@ -16,8 +16,11 @@ use xspace_core::{
     paths,
 };
 
+use xspace_upload::agency::AGENCIES;
+
 use crate::{
-    context::Ctx,
+    accounts,
+    context::{Ctx, PasswordState},
     output::{Output, Tone, out},
 };
 
@@ -25,6 +28,7 @@ use crate::{
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "cmd.help"),
     ("/upload", "cmd.upload"),
+    ("/accounts", "cmd.accounts"),
     ("/settings", "cmd.settings"),
     ("/doctor", "cmd.doctor"),
     ("/about", "cmd.about"),
@@ -50,6 +54,7 @@ pub enum Outcome {
 /// The dialogs a command can open.
 #[derive(Debug, PartialEq)]
 pub enum Open {
+    Accounts,
     Settings,
     /// With the text that followed `/upload`, which may hold paths.
     Upload(String),
@@ -84,6 +89,7 @@ pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
         "settings" if args.is_empty() => Outcome::Open(Open::Settings),
         "settings" => Outcome::Show(settings(ctx, &args).0),
         "upload" => Outcome::Open(Open::Upload(rest_of_line.to_string())),
+        "accounts" => Outcome::Open(Open::Accounts),
         "exit" | "quit" => Outcome::Exit,
         _ => Outcome::Show(vec![out(
             Tone::Warn,
@@ -132,6 +138,7 @@ pub fn needs_terminal(ctx: &Ctx) -> Output {
         out(Tone::Plain, "  xspace about"),
         out(Tone::Plain, "  xspace doctor"),
         out(Tone::Plain, "  xspace settings"),
+        out(Tone::Plain, "  xspace accounts"),
         out(
             Tone::Plain,
             "  xspace upload <folder> --to <agency> --dry-run",
@@ -291,6 +298,29 @@ pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
                 m.fmt("doctor.store_fail", &[("store", store), ("error", &error)]),
             ));
         }
+    }
+
+    let configured: Vec<_> = AGENCIES
+        .iter()
+        .filter_map(|agency| accounts::account(ctx, agency).map(|account| (agency, account)))
+        .collect();
+    if configured.is_empty() {
+        o.push(out(Tone::Dim, m.get("doctor.accounts_none")));
+    } else {
+        let mut all_saved = true;
+        let list: Vec<String> = configured
+            .iter()
+            .map(|(agency, account)| {
+                let state = ctx.password_state(agency.id, &account.username);
+                all_saved &= state == PasswordState::Saved;
+                format!("{} ({})", agency.name, accounts::describe(ctx, &state).1)
+            })
+            .collect();
+        let tone = if all_saved { Tone::Ok } else { Tone::Warn };
+        o.push(out(
+            tone,
+            m.fmt("doctor.accounts", &[("list", &list.join(", "))]),
+        ));
     }
 
     if problems == 0 {
