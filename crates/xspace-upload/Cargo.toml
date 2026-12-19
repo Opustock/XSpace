@@ -1,0 +1,16 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+[package]
+name = "xspace-upload"
+description = "XSpace's upload tool: the agencies' rules, the files to send and the preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
