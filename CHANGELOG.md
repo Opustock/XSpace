@@ -19,3 +19,5 @@ All notable changes to XSpace are recorded here. The format follows
 - Upload skips symbolic links even when you select the link itself.
 - `/upload` remembers each folder's agencies and lets you review or discard unfinished uploads.
 - `xspace upload --dry-run` skips files sent in an unfinished upload unless you add `--all`.
+- `/upload` sends files, shows progress by agency and lets you stop, resume or retry failed files.
+- `xspace upload` asks before sending and only previews without a terminal unless you pass `--yes`.

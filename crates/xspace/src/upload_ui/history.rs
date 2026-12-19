@@ -118,13 +118,16 @@ impl UploadWizard {
         Ok(())
     }
 
-    fn show_review(&mut self, ctx: &Ctx, plan: Plan) {
-        if let Some(updated) = plan.original() {
+    pub(super) fn show_review(&mut self, ctx: &Ctx, plan: Plan) {
+        if self.task.is_none()
+            && let Some(updated) = plan.original()
+        {
             self.history[self.selected] = updated.clone();
         }
+        self.review = review_menu(ctx, send::has_work(&plan));
         self.plan = Some(plan);
         self.screen = Screen::Review;
-        self.review = review_menu(ctx);
+        self.notice = None;
     }
 
     pub(super) fn actions(&mut self, ctx: &Ctx) {

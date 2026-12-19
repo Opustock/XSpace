@@ -24,6 +24,8 @@ pub struct Notes {
     pub busy: bool,
     pub sent: usize,
     pub missing: usize,
+    /// Still pending, but not part of this retry.
+    pub deferred: usize,
     pub unconfirmed: usize,
     pub cleanup: usize,
     pub recent_ms: Option<i64>,
@@ -43,7 +45,42 @@ pub struct Plan {
     mode: Mode,
 }
 
+/// Two windows can see the same file fail for the same reason on different runs.
+#[derive(Clone, Copy)]
+pub struct RunId {
+    upload: u64,
+    generation: u64,
+}
+
 impl Records {
+    /// Only the failures of this run that still belong to it. A later attempt
+    /// may have succeeded, become uncertain or moved to another upload.
+    pub fn retry(&self, run: RunId, failed: &HashSet<(&'static str, PathBuf)>) -> io::Result<Plan> {
+        let upload = self
+            .unfinished()?
+            .into_iter()
+            .find(|u| u.id == run.upload && u.generation == run.generation)
+            .ok_or_else(busy)?;
+        let mut plan = self.resume(&upload, Mode::Remaining)?;
+        let original = plan.original.as_ref().unwrap();
+        for p in &mut plan.previews {
+            let id = p.agency.id;
+            let retry: HashSet<_> = original.files[id]
+                .iter()
+                .filter(|e| {
+                    matches!(e.status, Status::Failed(_)) && failed.contains(&(id, e.path.clone()))
+                })
+                .map(|e| &e.path)
+                .collect();
+            let pending = p.send.len();
+            p.send.retain(|&i| retry.contains(&plan.scan.files[i].path));
+            plan.notes.get_mut(id).unwrap().deferred = pending - p.send.len();
+            p.bytes = p.send.iter().map(|&i| plan.scan.files[i].size).sum();
+            p.cautions.retain(|(i, _)| p.send.binary_search(i).is_ok());
+        }
+        Ok(plan)
+    }
+
     pub fn resume(&self, upload: &Upload, mode: Mode) -> io::Result<Plan> {
         let (updated, scan) = self.rescan(upload)?;
         let targets: Vec<Vec<_>> = updated
@@ -298,6 +335,7 @@ impl Plan {
             locks.push(records.lock_upload(id)?);
             Upload {
                 id,
+                generation: 0,
                 created: now_ms(),
                 completed: None,
                 sources: self.sources.clone(),
@@ -306,6 +344,7 @@ impl Plan {
                 taking_from: Vec::new(),
             }
         };
+        upload.generation = upload.generation.checked_add(1).ok_or_else(invalid)?;
         for p in &self.previews {
             let id = p.agency.id;
             let entries = upload.files.entry(id.to_owned()).or_default();
@@ -359,6 +398,14 @@ pub struct Reserved {
 }
 
 impl Reserved {
+    pub fn run_id(&self) -> RunId {
+        let upload = self.session.upload.lock().unwrap();
+        RunId {
+            upload: upload.id,
+            generation: upload.generation,
+        }
+    }
+
     pub fn start(
         self,
         trust: Arc<Trust>,

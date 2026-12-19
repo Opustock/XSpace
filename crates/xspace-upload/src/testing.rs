@@ -50,10 +50,21 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
-use crate::{known_hosts::tests::ecdsa, tls};
+use crate::tls;
 
-pub(crate) const USER: &str = "contributor";
-pub(crate) const PASSWORD: &str = "correct horse";
+pub const USER: &str = "contributor";
+pub const PASSWORD: &str = "correct horse";
+
+pub(crate) fn ecdsa() -> PrivateKey {
+    use russh::keys::{Algorithm, EcdsaCurve};
+    PrivateKey::random(
+        &mut rand::rng(),
+        Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        },
+    )
+    .unwrap()
+}
 
 /// A root, an intermediate under it, and server certificates under that.
 pub(crate) struct Ca {
@@ -581,7 +592,7 @@ pub(crate) static AWS_KEX: &[kex::Name] = &[
 
 /// How the test SFTP server behaves.
 #[derive(Clone)]
-pub(crate) struct SftpBehavior {
+pub struct SftpBehavior {
     /// Its host keys. A client is shown the one of the kind it asks for first.
     pub keys: Vec<PrivateKey>,
     pub kex: &'static [kex::Name],
@@ -631,7 +642,7 @@ impl Default for SftpBehavior {
 
 /// What the test SFTP server saw.
 #[derive(Default)]
-pub(crate) struct SftpState {
+pub struct SftpState {
     pub files: HashMap<String, Vec<u8>>,
     /// The files whose close it confirmed: the ones it took as whole.
     pub whole: Vec<String>,
@@ -645,13 +656,13 @@ pub(crate) struct SftpState {
     pub requests: Vec<String>,
 }
 
-pub(crate) struct SftpServer {
+pub struct SftpServer {
     pub port: u16,
     state: Arc<Mutex<SftpState>>,
 }
 
 impl SftpServer {
-    pub(crate) async fn start(behavior: SftpBehavior) -> SftpServer {
+    pub async fn start(behavior: SftpBehavior) -> SftpServer {
         let config = Arc::new(server::Config {
             keys: behavior.keys.clone(),
             preferred: Preferred {
@@ -698,12 +709,12 @@ impl SftpServer {
         SftpServer { port, state }
     }
 
-    pub(crate) fn state(&self) -> MutexGuard<'_, SftpState> {
+    pub fn state(&self) -> MutexGuard<'_, SftpState> {
         self.state.lock().unwrap()
     }
 
     /// Waits up to five seconds for the server to see something.
-    pub(crate) async fn saw(&self, what: impl Fn(&SftpState) -> bool) -> bool {
+    pub async fn saw(&self, what: impl Fn(&SftpState) -> bool) -> bool {
         for _ in 0..500 {
             if what(&self.state()) {
                 return true;

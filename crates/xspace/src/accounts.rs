@@ -301,9 +301,8 @@ impl Place {
     }
 }
 
-/// Starts trying an agency's account. When it can't start, what to say and
-/// the exit code for the command line.
-pub fn start_test(ctx: &mut Ctx, agency: &'static Agency) -> Result<Test, (Output, u8)> {
+/// Read a password only after the user asks to connect to this agency.
+pub fn target(ctx: &Ctx, agency: &'static Agency) -> Result<Target, (Output, u8)> {
     let Some(account) = account(ctx, agency).cloned() else {
         let text = ctx.msgs.fmt(
             "accounts.cli.test_not_set",
@@ -328,26 +327,30 @@ pub fn start_test(ctx: &mut Ctx, agency: &'static Agency) -> Result<Test, (Outpu
             return Err((vec![out(Tone::Fail, text)], 1));
         }
     };
+    let (host, port) = server(agency, Some(&account));
+    Ok(Target {
+        protocol: agency.protocol,
+        host,
+        port,
+        username: account.username,
+        password,
+    })
+}
+
+/// Starts trying an agency's account. When it can't start, what to say and
+/// the exit code for the command line.
+pub fn start_test(ctx: &mut Ctx, agency: &'static Agency) -> Result<Test, (Output, u8)> {
+    let target = target(ctx, agency)?;
     let Some(trust) = ctx.trust() else {
         return Err((vec![out(Tone::Fail, ctx.msgs.get("settings.no_folder"))], 1));
     };
-    let (host, port) = server(agency, Some(&account));
     let place = Place {
         agency,
-        host: host.clone(),
-        port,
+        host: target.host.clone(),
+        port: target.port,
         known_hosts: trust.known_hosts().path().to_path_buf(),
     };
-    let running = check::start(
-        trust,
-        Target {
-            protocol: agency.protocol,
-            host,
-            port,
-            username: account.username,
-            password,
-        },
-    );
+    let running = check::start(trust, target);
     Ok(Test {
         place,
         started: Instant::now(),

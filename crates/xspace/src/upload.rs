@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! `xspace upload`. For now it previews: which files each agency would get, and
-//! why the rest would stay behind. Sending comes in a later version.
+//! `xspace upload` and the review shared with the shell.
+
+pub mod send;
 
 use std::path::{Path, PathBuf};
 
@@ -29,11 +30,17 @@ pub struct Request {
     pub subfolders: bool,
     pub all: bool,
     pub dry_run: bool,
+    pub yes: bool,
 }
 
-/// Runs `xspace upload`, returning what to show and the exit code: 0 for a
-/// preview, 2 when a source or an agency is wrong or sending was asked for.
-pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
+/// No password lookup, reservation or network access on the preview path.
+pub fn run(
+    ctx: &Ctx,
+    req: &Request,
+    terminal: bool,
+    mut say: impl FnMut(&Output),
+    read: impl FnOnce() -> std::io::Result<String>,
+) -> u8 {
     let m = &ctx.msgs;
     let list = AGENCIES.iter().map(|a| a.id).collect::<Vec<_>>().join(", ");
     let mut agencies: Vec<&'static Agency> = Vec::new();
@@ -41,7 +48,8 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     for name in req.to.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
         let Some(agency) = agency::find(name) else {
             let text = m.fmt("upload.unknown_agency", &[("name", name), ("list", &list)]);
-            return (vec![out(Tone::Fail, text)], 2);
+            say(&vec![out(Tone::Fail, text)]);
+            return 2;
         };
         if !agencies.contains(&agency) {
             agencies.push(agency);
@@ -49,7 +57,8 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     }
     if agencies.is_empty() {
         let text = m.fmt("upload.no_agency", &[("list", &list)]);
-        return (vec![out(Tone::Fail, text)], 2);
+        say(&vec![out(Tone::Fail, text)]);
+        return 2;
     }
     let sources: Vec<Source> = req
         .sources
@@ -63,20 +72,103 @@ pub fn run(ctx: &Ctx, req: &Request) -> (Output, u8) {
     let targets = vec![agencies; sources.len()];
     let plan = match Plan::new(ctx.dir.as_deref(), &sources, &targets, mode) {
         Ok(plan) => plan,
-        Err(e) => return (vec![out(Tone::Fail, record_error(m, &e))], 2),
+        Err(e) => {
+            say(&vec![out(Tone::Fail, record_error(m, &e))]);
+            return 1;
+        }
     };
 
     let mut o = vec![out(Tone::Title, m.get("upload.title"))];
     let (lines, problems) = report(m, &plan);
     o.extend(lines);
     o.push(out(Tone::Plain, ""));
-    if req.dry_run {
-        o.push(out(Tone::Dim, m.get("upload.dry_run")));
-    } else {
-        o.push(out(Tone::Warn, m.get("upload.cant_send_yet")));
+    if problems || req.dry_run || (!terminal && !req.yes) {
+        let note = if !terminal && !req.yes && !req.dry_run {
+            "upload.send.preview_only"
+        } else {
+            "upload.dry_run"
+        };
+        o.push(out(Tone::Dim, m.get(note)));
+        say(&o);
+        return if problems { 2 } else { 0 };
     }
-    let rc = if problems || !req.dry_run { 2 } else { 0 };
-    (o, rc)
+    if !send::has_work(&plan) {
+        say(&o);
+        let complete = plan.previews().iter().all(|p| {
+            let n = plan.notes(p.agency);
+            n.sent > 0 && !n.busy && n.unconfirmed + n.cleanup == 0
+        });
+        return u8::from(!complete);
+    }
+    if !req.yes {
+        o.push(out(Tone::Title, m.get("upload.send.prompt")));
+        say(&o);
+        if !read().is_ok_and(|s| s.trim().eq_ignore_ascii_case(m.get("upload.send.yes"))) {
+            say(&vec![out(Tone::Dim, m.get("accounts.cli.cancelled"))]);
+            return 1;
+        }
+    } else {
+        say(&o);
+    }
+    let ready = match send::prepare(ctx, &plan) {
+        Ok(ready) => ready,
+        Err((why, rc)) => {
+            say(&why);
+            return rc;
+        }
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        say(&vec![out(Tone::Fail, m.get("upload.send.thread_error"))]);
+        return 1;
+    };
+    runtime.block_on(transmit(ctx, ready, plan, say, tokio::signal::ctrl_c()))
+}
+
+pub(crate) async fn transmit(
+    ctx: &Ctx,
+    ready: send::Ready,
+    plan: Plan,
+    mut say: impl FnMut(&Output),
+    interrupt: impl std::future::Future<Output = std::io::Result<()>>,
+) -> u8 {
+    let m = &ctx.msgs;
+    // ctrl_c installs its handler on the first poll. Do that before the
+    // worker can issue any remote writes, not on the first progress tick.
+    tokio::pin!(interrupt);
+    tokio::select! {
+        biased;
+        result = &mut interrupt => {
+            let key = if result.is_ok() { "accounts.cli.cancelled" } else { "upload.send.signal_error" };
+            say(&vec![out(Tone::Warn, m.get(key))]);
+            return 1;
+        }
+        () = std::future::ready(()) => ()
+    }
+    let mut task = match ready.start(ctx, plan) {
+        Ok(task) => task,
+        Err(why) => {
+            say(&vec![out(Tone::Fail, why)]);
+            return 1;
+        }
+    };
+    while !task.batch.done() {
+        tokio::select! {
+            _ = &mut interrupt, if task.batch.stop.is_none() => {
+                task.stop(ctx, xspace_upload::schedule::Stop::Now);
+                say(&vec![out(Tone::Warn, m.get("upload.send.cleaning"))]);
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => ()
+        }
+        let lines = task.poll(ctx, true);
+        if !lines.is_empty() {
+            say(&lines);
+        }
+    }
+    say(&task.batch.summary(m));
+    u8::from(!task.batch.success())
 }
 
 pub fn record_error<'a>(m: &'a Messages, error: &std::io::Error) -> &'a str {
@@ -102,6 +194,7 @@ pub fn notices(m: &Messages, notes: &Notes) -> Vec<String> {
     for (key, n) in [
         ("sent", notes.sent),
         ("missing", notes.missing),
+        ("pending", notes.deferred),
         ("unconfirmed", notes.unconfirmed),
         ("cleanup", notes.cleanup),
     ] {
@@ -117,6 +210,12 @@ pub fn notices(m: &Messages, notes: &Notes) -> Vec<String> {
         lines.push(m.fmt("upload.record.recent", &[("date", &date(at))]));
     }
     lines
+}
+
+pub fn needs_exclusive_folder(plan: &Plan) -> bool {
+    plan.previews()
+        .iter()
+        .any(|p| !p.send.is_empty() && p.agency.protocol == agency::Protocol::Ftps)
 }
 
 /// What each source holds and what each agency would get, for both interfaces.
@@ -139,6 +238,9 @@ pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
     }
     if plan.has_held_files() {
         o.push(out(Tone::Warn, m.get("upload.record.hold")));
+    }
+    if needs_exclusive_folder(plan) {
+        o.push(out(Tone::Warn, m.get("upload.send.exclusive")));
     }
     (o, problems)
 }

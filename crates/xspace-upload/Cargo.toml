@@ -13,7 +13,13 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The application's tests use the same loopback server as the scheduler.
+test-servers = ["dep:rand", "dep:rcgen"]
+
 [dependencies]
+rand = { version = "0.10.5", optional = true }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"], optional = true }
 # ring rather than aws-lc-rs, as rustls; AWS Transfer needs ECDH over NIST curves (kex-ecdh).
 russh = { version = "0.66.2", default-features = false, features = [
     "ring",

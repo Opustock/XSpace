@@ -6,7 +6,7 @@
 //! speaks, its log, where agency passwords are, and what its connections
 //! trust.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::OnceCell, path::PathBuf, sync::Arc};
 
 use xspace_core::{
     config::{self, Config, LanguageSetting, LoadStatus},
@@ -33,7 +33,7 @@ pub struct Ctx {
     /// Passwords kept for this session only, when the system has no store.
     pub session: MemoryStore,
     /// Made the first time a connection needs it; see `trust`.
-    trust: Option<Arc<Trust>>,
+    trust: OnceCell<Arc<Trust>>,
 }
 
 /// Where an account's password is.
@@ -76,7 +76,7 @@ impl Ctx {
             log,
             store: Box::new(MemoryStore::default()),
             session: MemoryStore::default(),
-            trust: None,
+            trust: OnceCell::new(),
         }
     }
 
@@ -112,12 +112,13 @@ impl Ctx {
     /// What the connections of this run trust, made the first time one needs
     /// it, with the record of host keys in XSpace's folder. None without a
     /// folder.
-    pub fn trust(&mut self) -> Option<Arc<Trust>> {
-        if self.trust.is_none() {
-            let dir = self.dir.as_ref()?;
-            self.trust = Some(Arc::new(Trust::new(paths::known_hosts_file(dir))));
-        }
-        self.trust.clone()
+    pub fn trust(&self) -> Option<Arc<Trust>> {
+        let dir = self.dir.as_ref()?;
+        Some(
+            self.trust
+                .get_or_init(|| Arc::new(Trust::new(paths::known_hosts_file(dir))))
+                .clone(),
+        )
     }
 
     /// The language setting in effect: `--lang` if given, else the saved one.

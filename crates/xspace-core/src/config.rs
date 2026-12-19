@@ -48,6 +48,14 @@ pub struct Config {
     /// credential store, never here.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, Account>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload: Option<Upload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    /// Per agency. None lets the scheduler choose its default.
+    pub connections: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -74,6 +82,7 @@ const HEADER: &str = "\
 # language: auto (follow the system), en or id.
 # [accounts.<agency>]: username, and host and port when they differ from XSpace's.
 # Passwords are never kept here: they're in the system's credential store.
+# [upload]: connections per agency (default 4).
 
 ";
 
@@ -134,6 +143,14 @@ mod tests {
     fn a_missing_file_gives_the_defaults() {
         let t = TempDir::new();
         assert_eq!(load(&t.0), (Config::default(), LoadStatus::Missing));
+    }
+
+    #[test]
+    fn changing_language_preserves_the_upload_connection_count() {
+        let t = TempDir::new();
+        fs::write(paths::config_file(&t.0), "[upload]\nconnections = 2\n").unwrap();
+        update(&t.0, |c| c.language = LanguageSetting::Id).unwrap();
+        assert_eq!(load(&t.0).0.upload.unwrap().connections, Some(2));
     }
 
     #[test]

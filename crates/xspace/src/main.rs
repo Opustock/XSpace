@@ -55,7 +55,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<AccountsAction>,
     },
-    /// Preview an upload: which files each agency would take, and why the rest wouldn't
+    /// Send files to one or more agencies, or preview the upload
     Upload {
         /// Folders or files to send
         #[arg(required = true, value_name = "FOLDER|FILE")]
@@ -69,9 +69,12 @@ enum Command {
         /// Include files already sent in an unfinished upload
         #[arg(long)]
         all: bool,
-        /// Only show what each agency would get. This version can't send yet.
+        /// Only show what each agency would get, even with --yes
         #[arg(long)]
         dry_run: bool,
+        /// Send without asking. Required to send without a terminal.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -168,6 +171,7 @@ fn main() -> ExitCode {
             subfolders,
             all,
             dry_run,
+            yes,
         }) => {
             let request = upload::Request {
                 sources,
@@ -175,10 +179,20 @@ fn main() -> ExitCode {
                 subfolders,
                 all,
                 dry_run,
+                yes,
             };
-            let (out, rc) = upload::run(&ctx, &request);
-            output::print(&out, color);
-            rc
+            let terminal = stdout_is_terminal && std::io::stdin().is_terminal();
+            upload::run(
+                &ctx,
+                &request,
+                terminal,
+                |lines| output::print(lines, color),
+                || {
+                    let mut answer = String::new();
+                    std::io::stdin().read_line(&mut answer)?;
+                    Ok(answer)
+                },
+            )
         }
         None if stdout_is_terminal && std::io::stdin().is_terminal() => {
             match shell::run(&mut ctx) {

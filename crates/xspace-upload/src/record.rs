@@ -24,7 +24,7 @@ use crate::{
 };
 
 pub(crate) use plan::Session;
-pub use plan::{Mode, Notes, Plan, Reserved};
+pub use plan::{Mode, Notes, Plan, Reserved, RunId};
 
 const RETENTION_MS: i64 = 30 * 86_400_000;
 
@@ -60,6 +60,8 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct Upload {
     id: u64,
+    #[serde(default)]
+    generation: u64,
     created: i64,
     completed: Option<i64>,
     sources: Vec<Source>,

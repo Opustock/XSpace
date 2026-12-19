@@ -1,0 +1,869 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+use std::{
+    fs,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use ratatui::crossterm::event::KeyModifiers;
+use tokio::runtime::Runtime;
+use xspace_core::{config, credentials::Store};
+use xspace_upload::{
+    agency::find,
+    ftps::TlsVersion,
+    record::Status,
+    schedule::{Event, Failure, Outcome, State, Stop},
+    testing::{PASSWORD, SftpBehavior, SftpServer, USER},
+};
+
+use super::*;
+use crate::{
+    dialog::Dialog,
+    output::Output,
+    ui::tests::{TempDir, key},
+};
+
+fn local(behavior: SftpBehavior) -> (Runtime, SftpServer) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(SftpServer::start(behavior));
+    (runtime, server)
+}
+
+fn context(t: &TempDir, port: u16, lang: &str) -> Ctx {
+    let mut ctx = Ctx::new(Some(t.0.clone()), Some(lang.into()), None);
+    accounts::save(
+        &mut ctx,
+        find("adobe").unwrap(),
+        USER,
+        PASSWORD,
+        &format!("127.0.0.1:{port}"),
+        false,
+    )
+    .unwrap();
+    ctx.config.upload = Some(config::Upload {
+        connections: Some(1),
+    });
+    ctx
+}
+
+fn review(ctx: &Ctx, t: &TempDir) -> UploadWizard {
+    let mut w = UploadWizard::new(ctx, t.0.join("batch").to_str().unwrap());
+    w.on_key(ctx, key(KeyCode::Enter));
+    if !w.grid.as_ref().unwrap().any() {
+        w.on_key(ctx, key(KeyCode::Char(' ')));
+    }
+    w.on_key(ctx, key(KeyCode::Down));
+    w.on_key(ctx, key(KeyCode::Enter));
+    assert_eq!(w.screen, Screen::Review);
+    w
+}
+
+fn draw(view: View) -> String {
+    assert!(view.body.iter().all(|l| l.width() <= 76), "{:?}", view.body);
+    let (text, height) = tests::drawn(view);
+    assert!(height <= 24, "{text}");
+    text
+}
+
+fn screen(w: &UploadWizard, ctx: &Ctx) -> String {
+    draw(w.view(ctx, &Styles::new(false), 80))
+}
+
+fn wait(w: &mut UploadWizard, ctx: &Ctx) -> Output {
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while w.busy() {
+        assert!(Instant::now() < deadline, "upload didn't finish");
+        let step = w.tick(ctx);
+        assert!(!step.close);
+        lines.extend(step.print);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.screen, Screen::Summary);
+    assert!(w.tick(ctx).print.is_empty());
+    lines
+}
+
+fn logs(t: &TempDir) -> String {
+    fs::read_dir(paths::logs_dir(&t.0))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn sending_draws_progress_then_prints_the_same_summary_once() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    for (lang, sending, finished, counts, name) in [
+        (
+            "en_US",
+            "Sending",
+            "Upload finished",
+            "1 sent · 0 failed · 1 not sent",
+            "first.mp4",
+        ),
+        (
+            "id_ID",
+            "Mengirim",
+            "Upload selesai",
+            "1 terkirim · 0 gagal · 1 tidak dikirim",
+            "second.mp4",
+        ),
+    ] {
+        let t = TempDir::new();
+        t.write(&format!("batch/{name}"), b"video");
+        t.write("batch/notes.txt", b"private");
+        let ctx = context(&t, server.port, lang);
+        let mut w = review(&ctx, &t);
+        assert_eq!(server.state().files.get(name), None);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert!(w.busy());
+        let progress = screen(&w, &ctx);
+        assert!(
+            progress.contains(sending)
+                && progress.contains("Adobe Stock")
+                && progress.contains("0/1"),
+            "{progress}"
+        );
+        let lines = wait(&mut w, &ctx);
+        let summary = screen(&w, &ctx);
+        assert!(
+            summary.contains(finished) && summary.contains(counts),
+            "{summary}"
+        );
+        assert_eq!(lines.iter().filter(|l| l.text.contains(counts)).count(), 1);
+        assert!(lines.iter().any(|l| l.text.contains("SHA256:")));
+        assert!(lines.iter().all(|l| !l.text.contains(name)));
+        assert_eq!(server.state().files[name], b"video");
+        assert!(!server.state().files.contains_key("notes.txt"));
+        assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+        assert!(w.on_key(&ctx, key(KeyCode::Enter)).close);
+        let log = logs(&t);
+        for secret in [
+            USER,
+            PASSWORD,
+            name,
+            "127.0.0.1",
+            "SHA256:",
+            "notes.txt",
+            t.0.to_str().unwrap(),
+        ] {
+            assert!(!log.contains(secret));
+        }
+        assert!(log.contains("upload_file") && log.contains("upload_end"));
+    }
+}
+
+#[test]
+fn changing_an_account_while_confirming_cannot_redirect_or_start_a_transfer() {
+    let t = TempDir::new();
+    t.write("batch/clip.mp4", b"video");
+    let mut ctx = context(&t, 1, "en_US");
+    let mut w = review(&ctx, &t);
+    let plan = w.plan.take().unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    config::update(&t.0, |c| {
+        c.accounts.get_mut("adobe").unwrap().port = Some(2)
+    })
+    .unwrap();
+    assert!(
+        ready
+            .start(&ctx, plan)
+            .err()
+            .unwrap()
+            .contains("account changed")
+    );
+    ctx.store = Box::new(NoRead);
+    let req = upload::Request {
+        yes: true,
+        ..request(&t)
+    };
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), || unreachable!()), 2);
+    assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+}
+
+#[test]
+fn removing_an_account_during_reservation_blocks_the_cached_target() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let ctx = context(&t, server.port, "en_US");
+    let plan = review(&ctx, &t).plan.unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    let batch = send::Batch::new(&plan);
+    let reservation = plan.reserve().unwrap();
+    config::update(&t.0, |c| c.accounts.clear()).unwrap();
+    let result = ready.launch(&ctx, batch, reservation);
+    assert!(result.err().unwrap().contains("account changed"));
+    assert_eq!(server.state().logins, 0);
+    let record = Records::new(&t.0).unfinished().unwrap().remove(0);
+    assert_eq!(record.files()["adobe"][0].status, Status::Pending);
+}
+
+#[test]
+fn the_interrupt_handler_must_be_ready_before_the_cli_claims_any_files() {
+    let (runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let ctx = context(&t, server.port, "en_US");
+    for signal in [Ok(()), Err(std::io::Error::other("no signal handler"))] {
+        let plan = review(&ctx, &t).plan.unwrap();
+        let ready = send::prepare(&ctx, &plan).unwrap();
+        let rc = runtime.block_on(upload::transmit(
+            &ctx,
+            ready,
+            plan,
+            |_| (),
+            std::future::ready(signal),
+        ));
+        assert_eq!(rc, 1);
+        assert_eq!(server.state().logins, 0);
+        assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn cli_interrupt_waits_for_cleanup_before_returning_one() {
+    let (runtime, server) = local(SftpBehavior {
+        stall_after: Some(1),
+        ..Default::default()
+    });
+    let t = TempDir::new();
+    t.write("batch/clip.mp4", &vec![1; 1 << 20]);
+    let ctx = context(&t, server.port, "en_US");
+    let plan = review(&ctx, &t).plan.unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    let signal = async {
+        assert!(
+            server
+                .saw(|s| s.files.get("clip.mp4").is_some_and(|f| !f.is_empty()))
+                .await
+        );
+        Ok(())
+    };
+    let mut printed = Vec::new();
+    let rc = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            upload::transmit(
+                &ctx,
+                ready,
+                plan,
+                |o| printed.extend(o.iter().map(|l| l.text.clone())),
+                signal,
+            ),
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(rc, 1);
+    assert!(printed.iter().any(|s| s.contains("Upload stopped")));
+    assert_eq!(
+        server.state().requests,
+        ["open clip.mp4", "remove clip.mp4"]
+    );
+    assert!(server.state().files.is_empty());
+}
+
+#[test]
+fn a_blocked_agency_does_not_prevent_a_second_one_from_finishing() {
+    let (_first, blocked) = local(SftpBehavior {
+        refuse_sftp: true,
+        ..Default::default()
+    });
+    let (_second, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/clip.mp4", &vec![5; 2_000_000]);
+    let mut ctx = context(&t, blocked.port, "en_US");
+    accounts::save(
+        &mut ctx,
+        find("vecteezy").unwrap(),
+        USER,
+        PASSWORD,
+        &format!("127.0.0.1:{}", server.port),
+        false,
+    )
+    .unwrap();
+    let req = upload::Request {
+        yes: true,
+        to: vec!["adobe".into(), "vecteezy".into()],
+        ..request(&t)
+    };
+    let mut lines = Vec::new();
+    let rc = upload::run(
+        &ctx,
+        &req,
+        false,
+        |o| lines.extend(o.iter().map(|l| l.text.clone())),
+        || unreachable!(),
+    );
+    assert_eq!(rc, 1, "{lines:?}");
+    assert_eq!(server.state().whole, ["clip.mp4"]);
+    assert!(blocked.state().files.is_empty());
+    assert!(
+        lines
+            .iter()
+            .any(|s| s.contains("Adobe Stock") && s.contains("SFTP"))
+    );
+    assert!(lines.iter().any(|s| s.contains("Vecteezy  1 sent")));
+    let record = Records::new(&t.0).unfinished().unwrap().remove(0);
+    assert_eq!(record.files()["adobe"][0].status, Status::Pending);
+    assert_eq!(record.files()["vecteezy"][0].status, Status::Sent);
+    let log = logs(&t);
+    assert!(log.lines().any(|line| line.contains("upload_end")
+        && line.contains("vecteezy")
+        && line.contains("\"ok\"")));
+}
+
+#[test]
+fn a_retry_cannot_hide_the_files_waiting_at_another_agency() {
+    let (_first, blocked) = local(SftpBehavior {
+        refuse_sftp: true,
+        ..Default::default()
+    });
+    let (_second, server) = local(SftpBehavior::default());
+    server.state().files.insert("taken.mp4".into(), vec![1]);
+    let t = TempDir::new();
+    t.write("batch/taken.mp4", &vec![7; 2_000_000]);
+    let mut ctx = context(&t, blocked.port, "en_US");
+    accounts::save(
+        &mut ctx,
+        find("vecteezy").unwrap(),
+        USER,
+        PASSWORD,
+        &format!("127.0.0.1:{}", server.port),
+        false,
+    )
+    .unwrap();
+    let mut w = UploadWizard::new(&ctx, t.0.join("batch").to_str().unwrap());
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+        KeyCode::Down,
+        KeyCode::Char(' '),
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Enter,
+    ] {
+        w.on_key(&ctx, key(code));
+    }
+    wait(&mut w, &ctx);
+    server.state().files.remove("taken.mp4");
+    w.on_key(&ctx, key(KeyCode::Char('1')));
+    w.on_key(&ctx, key(KeyCode::Enter));
+    wait(&mut w, &ctx);
+    let shown = screen(&w, &ctx);
+    assert_eq!(server.state().whole, ["taken.mp4"]);
+    assert_eq!(blocked.state().logins, 1);
+    assert!(
+        shown.contains("Upload incomplete")
+            && shown.contains("1 not sent")
+            && shown.contains("/upload"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_later_attempt_invalidates_the_earlier_retry_menu_even_with_the_same_failure() {
+    let (_runtime, server) = local(SftpBehavior {
+        refuse_open: true,
+        ..Default::default()
+    });
+    let t = TempDir::new();
+    t.write("batch/taken.mp4", b"one");
+    let ctx = context(&t, server.port, "en_US");
+    let mut w = review(&ctx, &t);
+    w.on_key(&ctx, key(KeyCode::Enter));
+    wait(&mut w, &ctx);
+    let mut second = UploadWizard::new(&ctx, "");
+    for _ in 0..3 {
+        second.on_key(&ctx, key(KeyCode::Enter));
+    }
+    wait(&mut second, &ctx);
+    assert_eq!(server.state().logins, 2);
+    let step = w.on_key(&ctx, key(KeyCode::Char('1')));
+    assert_eq!(w.screen, Screen::Summary);
+    assert!(step.print.iter().any(|l| l.text.contains("changed")));
+}
+
+#[test]
+fn a_late_stop_does_not_change_a_fully_confirmed_result() {
+    let t = TempDir::new();
+    let ctx = context(&t, 1, "en_US");
+    let mut batch = sample(&t, "adobe");
+    let state = State::Done {
+        outcome: Outcome::Sent {
+            resumed: None,
+            by_size: false,
+        },
+        took: Duration::from_secs(1),
+    };
+    batch.event(
+        &ctx,
+        Event::File {
+            agency: "adobe",
+            index: 0,
+            attempt: 1,
+            state,
+        },
+        false,
+        &mut Vec::new(),
+    );
+    batch.stop = Some(Stop::Now);
+    batch.event(&ctx, Event::Finished, false, &mut Vec::new());
+    assert!(batch.success());
+    assert!(
+        batch.summary(&ctx.msgs)[0]
+            .text
+            .starts_with("Upload finished")
+    );
+}
+
+#[test]
+fn retry_reviews_only_this_runs_failures_without_resending_successes() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    server.state().files.insert("taken.mp4".into(), vec![42]);
+    let t = TempDir::new();
+    t.write("batch/taken.mp4", b"retry");
+    t.write("batch/other.mp4", b"done");
+    let ctx = context(&t, server.port, "en_US");
+    let mut w = review(&ctx, &t);
+    w.on_key(&ctx, key(KeyCode::Char('1')));
+    wait(&mut w, &ctx);
+    let shown = screen(&w, &ctx);
+    assert!(
+        shown.contains("1 sent · 1 failed") && shown.contains("Retry failed files (1)"),
+        "{shown}"
+    );
+    assert_eq!(server.state().files["taken.mp4"], [42]);
+    let details = w.on_key(&ctx, key(KeyCode::Char('2')));
+    assert_eq!(details.print.len(), 1);
+    assert!(
+        details.print[0].text.contains("taken.mp4")
+            && details.print[0].text.contains("already at the agency")
+    );
+    t.write("batch/new.mp4", b"new");
+    w.on_key(&ctx, key(KeyCode::Char('1')));
+    assert_eq!(w.screen, Screen::Review);
+    assert_eq!(w.plan.as_ref().unwrap().previews()[0].bytes, 5);
+    assert_eq!(server.state().logins, 1);
+    w.on_key(&ctx, key(KeyCode::Esc));
+    assert_eq!(w.screen, Screen::Summary);
+    server.state().files.remove("taken.mp4");
+    w.on_key(&ctx, key(KeyCode::Char('1')));
+    w.on_key(&ctx, key(KeyCode::Enter));
+    wait(&mut w, &ctx);
+    assert!(screen(&w, &ctx).contains("Upload finished"));
+    assert_eq!(server.state().whole, ["other.mp4", "taken.mp4"]);
+    assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+}
+
+#[test]
+fn ctrl_c_and_escape_offer_choices_and_cleanup_outlives_the_stop_key() {
+    let (runtime, server) = local(SftpBehavior {
+        stall_after: Some(1),
+        ..Default::default()
+    });
+    let t = TempDir::new();
+    t.write("batch/large.mp4", &vec![1; 1 << 20]);
+    t.write("batch/small.mp4", b"pending");
+    let mut ctx = context(&t, server.port, "id_ID");
+    let mut dialog = Dialog::Upload(Box::new(review(&ctx, &t)));
+    dialog.on_key(&mut ctx, key(KeyCode::Enter));
+    assert!(
+        runtime.block_on(server.saw(|s| s.files.get("large.mp4").is_some_and(|f| !f.is_empty())))
+    );
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(!dialog.on_key(&mut ctx, ctrl_c).close);
+    let stop = draw(dialog.view(&ctx, &Styles::new(false), 80));
+    assert!(
+        stop.contains("Hentikan upload?") && stop.contains("3. Lanjutkan upload"),
+        "{stop}"
+    );
+    assert!(dialog.busy());
+    assert!(!dialog.tick(&ctx).close);
+    for code in [
+        KeyCode::Esc,
+        KeyCode::Esc,
+        KeyCode::Char('3'),
+        KeyCode::Esc,
+        KeyCode::Char('1'),
+    ] {
+        assert!(!dialog.on_key(&mut ctx, key(code)).close);
+    }
+    assert!(draw(dialog.view(&ctx, &Styles::new(false), 80)).contains("Menyelesaikan"));
+    assert!(!dialog.on_key(&mut ctx, ctrl_c).close);
+    assert!(!dialog.on_key(&mut ctx, key(KeyCode::Char('2'))).close);
+    assert!(!dialog.on_key(&mut ctx, ctrl_c).close);
+    assert!(dialog.busy());
+    assert!(draw(dialog.view(&ctx, &Styles::new(false), 80)).contains("memeriksa sisa"));
+    let Dialog::Upload(mut w) = dialog else {
+        unreachable!()
+    };
+    let lines = wait(&mut w, &ctx);
+    assert!(lines.iter().any(|l| l.text.contains("Upload dihentikan")));
+    assert!(server.state().files.is_empty());
+    assert_eq!(
+        server.state().requests,
+        ["open large.mp4", "remove large.mp4"]
+    );
+    let upload = Records::new(&t.0).unfinished().unwrap().remove(0);
+    assert!(
+        upload.files()["adobe"]
+            .iter()
+            .all(|e| e.status == Status::Pending)
+    );
+    assert!(w.on_key(&ctx, key(KeyCode::Esc)).close);
+}
+
+#[test]
+fn finishing_while_the_stop_dialog_is_open_replaces_it_with_the_summary() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/test.mp4", b"ok");
+    let ctx = context(&t, server.port, "en_US");
+    let mut w = review(&ctx, &t);
+    w.on_key(&ctx, key(KeyCode::Enter));
+    w.on_key(&ctx, key(KeyCode::Esc));
+    assert!(screen(&w, &ctx).contains("Stop uploading?"));
+    wait(&mut w, &ctx);
+    assert!(w.task.unwrap().batch.success());
+}
+
+#[test]
+fn a_soft_stop_finishes_only_the_current_file_and_preserves_the_rest() {
+    let (runtime, server) = local(SftpBehavior {
+        close_pause: Some(Duration::from_millis(400)),
+        ..Default::default()
+    });
+    let t = TempDir::new();
+    t.write("batch/large.mp4", b"larger");
+    t.write("batch/small.mp4", b"x");
+    let ctx = context(&t, server.port, "en_US");
+    let mut w = review(&ctx, &t);
+    w.on_key(&ctx, key(KeyCode::Enter));
+    assert!(runtime.block_on(server.saw(|s| s.files.contains_key("large.mp4"))));
+    w.on_key(&ctx, key(KeyCode::Esc));
+    w.on_key(&ctx, key(KeyCode::Enter));
+    wait(&mut w, &ctx);
+    assert_eq!(server.state().whole, ["large.mp4"]);
+    assert_eq!(
+        w.task.as_ref().unwrap().batch.stop,
+        Some(Stop::AfterCurrent)
+    );
+    assert!(screen(&w, &ctx).contains("1 sent · 0 failed · 1 not sent"));
+    let mut resumed = UploadWizard::new(&ctx, "");
+    assert_eq!(resumed.screen, Screen::History);
+    resumed.on_key(&ctx, key(KeyCode::Enter));
+    resumed.on_key(&ctx, key(KeyCode::Enter));
+    assert_eq!(resumed.plan.as_ref().unwrap().previews()[0].bytes, 1);
+    resumed.on_key(&ctx, key(KeyCode::Enter));
+    wait(&mut resumed, &ctx);
+    assert_eq!(server.state().whole, ["large.mp4", "small.mp4"]);
+}
+
+fn request(t: &TempDir) -> upload::Request {
+    upload::Request {
+        sources: vec![t.0.join("batch")],
+        to: vec!["adobe".into()],
+        subfolders: false,
+        all: false,
+        dry_run: false,
+        yes: false,
+    }
+}
+
+struct NoRead;
+impl Store for NoRead {
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        panic!("unexpected password read")
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn preview_cancel_invalid_source_and_missing_account_do_not_open_passwords() {
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let mut ctx = context(&t, 1, "en_US");
+    ctx.store = Box::new(NoRead);
+    let mut req = request(&t);
+    let no_prompt = || -> std::io::Result<String> { panic!("unexpected prompt") };
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 0);
+    req.dry_run = true;
+    req.yes = true;
+    assert_eq!(upload::run(&ctx, &req, true, |_| (), no_prompt), 0);
+    req.dry_run = false;
+    req.yes = false;
+    for answer in ["", "\n", "n", "yes no"] {
+        assert_eq!(
+            upload::run(&ctx, &req, true, |_| (), || Ok(answer.into())),
+            1
+        );
+    }
+    req.yes = true;
+    req.to.push("shutterstock".into());
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
+    req.to.pop();
+    req.sources.push(t.0.join("absent"));
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
+    req.sources.pop();
+    ctx.config.upload.as_mut().unwrap().connections = Some(0);
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
+    assert!(!paths::uploads_dir(&t.0).exists());
+}
+
+#[test]
+fn the_last_review_cannot_send_through_a_lock_taken_in_another_window() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let ctx = context(&t, server.port, "en_US");
+    let mut first = review(&ctx, &t);
+    let lock = review(&ctx, &t).plan.unwrap().reserve().unwrap();
+    let step = first.on_key(&ctx, key(KeyCode::Enter));
+    assert!(!first.busy());
+    assert!(step.print.iter().any(|l| l.text.contains("in use")));
+    assert!(screen(&first, &ctx).contains("Another window"));
+    assert!(!first.review.items[SEND].enabled);
+    drop(lock);
+    first.on_key(&ctx, key(KeyCode::Char('1')));
+    assert!(!first.busy());
+    assert_eq!(server.state().logins, 0);
+}
+
+#[test]
+fn cli_confirms_once_then_streams_a_line_for_every_result_before_the_summary() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/a.mp4", b"one");
+    t.write("batch/b.mp4", b"two");
+    let ctx = context(&t, server.port, "id_ID");
+    let mut req = request(&t);
+    let mut printed = Vec::new();
+    let rc = upload::run(
+        &ctx,
+        &req,
+        true,
+        |o| printed.extend(o.iter().map(|l| l.text.clone())),
+        || {
+            assert_eq!(server.state().logins, 0);
+            assert!(!paths::uploads_dir(&t.0).exists());
+            Ok("YA\n".into())
+        },
+    );
+    assert_eq!(rc, 0, "{printed:?}");
+    assert_eq!(printed.iter().filter(|t| t.contains("Ketik ya")).count(), 1);
+    assert_eq!(
+        printed.iter().filter(|t| t.ends_with("· Terkirim")).count(),
+        2
+    );
+    assert!(printed.last().unwrap().contains("2 terkirim"));
+    assert_eq!(server.state().whole, ["a.mp4", "b.mp4"]);
+    printed.clear();
+    req.yes = true;
+    let rc = upload::run(
+        &ctx,
+        &req,
+        false,
+        |o| printed.extend(o.iter().map(|l| l.text.clone())),
+        || panic!("--yes must not read stdin"),
+    );
+    assert_eq!(rc, 1, "{printed:?}");
+    assert_eq!(printed.iter().filter(|t| t.contains("· Gagal:")).count(), 2);
+    assert!(printed.last().unwrap().contains("/upload"));
+    assert_eq!(server.state().whole.len(), 2);
+}
+
+fn sample(t: &TempDir, agency: &str) -> send::Batch {
+    t.write("batch/clip.mp4", &vec![1; 2_000_000]);
+    let source = Source {
+        path: t.0.join("batch"),
+        subfolders: false,
+    };
+    let plan = Plan::new(
+        None,
+        &[source],
+        &[vec![find(agency).unwrap()]],
+        Mode::Remaining,
+    )
+    .unwrap();
+    send::Batch::new(&plan)
+}
+
+#[test]
+fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
+    let t = TempDir::new();
+    let ctx = context(&t, 1, "id_ID");
+    let mut batch = sample(&t, "shutterstock");
+    let agency = "shutterstock";
+    let took = Duration::from_secs(2);
+    let mut lines = Vec::new();
+    let file = |attempt, state| Event::File {
+        agency,
+        index: 0,
+        attempt,
+        state,
+    };
+    batch.event(
+        &ctx,
+        Event::Connected {
+            agency,
+            took,
+            tls: Some(TlsVersion::Tls12),
+        },
+        true,
+        &mut lines,
+    );
+    for bytes in [500_000, 1_200_000] {
+        batch.event(
+            &ctx,
+            file(
+                1,
+                State::Progress {
+                    bytes,
+                    bps: 1000,
+                    slow: true,
+                },
+            ),
+            true,
+            &mut lines,
+        );
+    }
+    assert_eq!(batch.rows[0].transferred(), 1_200_000);
+    let shown = draw(progress::progress(
+        &ctx.msgs,
+        &batch,
+        &Styles::new(false),
+        76,
+    ));
+    assert!(
+        shown.contains("Lambat: clip.mp4") && shown.contains("1,2 MB/2,0 MB"),
+        "{shown}"
+    );
+    batch.event(
+        &ctx,
+        file(
+            1,
+            State::Retrying {
+                error: Failure::Trickle,
+                after: Duration::from_secs(1),
+            },
+        ),
+        true,
+        &mut lines,
+    );
+    assert_eq!(batch.rows[0].transferred(), 0);
+    batch.event(&ctx, file(2, State::Started), true, &mut lines);
+    batch.event(
+        &ctx,
+        file(
+            2,
+            State::Done {
+                outcome: Outcome::Sent {
+                    resumed: Some(true),
+                    by_size: false,
+                },
+                took,
+            },
+        ),
+        true,
+        &mut lines,
+    );
+    batch.event(&ctx, Event::Finished, true, &mut lines);
+    assert_eq!(batch.rows[0].transferred(), 2_000_000);
+    assert_eq!(lines.len(), 1);
+    assert!(batch.success());
+    let log = logs(&t);
+    assert!(!log.contains("clip.mp4"));
+    let events: Vec<serde_json::Value> = log
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert!(events.iter().any(|v| v["tls"] == "1.2"));
+    assert!(
+        events
+            .iter()
+            .any(|v| v["reason"] == "trickle" && v["attempt"] == 1)
+    );
+    assert!(events.iter().any(|v| v["attempt"] == 2
+        && v["bytes"] == 2_000_000
+        && v["bps"] == 1_000_000
+        && v["resumed"] == true));
+}
+
+#[test]
+fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
+    let t = TempDir::new();
+    let ctx = context(&t, 1, "en_US");
+    for error in [Failure::Unconfirmed, Failure::Cleanup(None)] {
+        let mut batch = sample(&t, "adobe");
+        let state = State::Done {
+            outcome: Outcome::Failed(error),
+            took: Duration::ZERO,
+        };
+        batch.event(
+            &ctx,
+            Event::File {
+                agency: "adobe",
+                index: 0,
+                attempt: 1,
+                state,
+            },
+            false,
+            &mut Vec::new(),
+        );
+        batch.event(&ctx, Event::Finished, false, &mut Vec::new());
+        assert!(batch.retry.is_empty());
+        assert_eq!(batch.problems.len(), 1);
+        assert!(!batch.problems[0].text.contains("net.reason."));
+        assert!(!batch.success());
+    }
+}
+
+#[test]
+fn blocked_record_and_thread_errors_are_not_success_and_never_log_details() {
+    let t = TempDir::new();
+    let ctx = context(&t, 1, "en_US");
+    let mut batch = sample(&t, "adobe");
+    let mut lines = Vec::new();
+    batch.event(
+        &ctx,
+        Event::Blocked {
+            agency: "adobe",
+            error: Arc::new(xspace_upload::check::Error::Internal),
+        },
+        false,
+        &mut lines,
+    );
+    assert_eq!(batch.problems.len(), 1);
+    batch.event(
+        &ctx,
+        Event::RecordError(std::io::Error::other("private-path")),
+        false,
+        &mut lines,
+    );
+    assert!(!batch.done());
+    batch.finish(&ctx, true);
+    assert!(!batch.success());
+    let summary = batch.summary(&ctx.msgs);
+    assert!(
+        summary
+            .iter()
+            .any(|l| l.text.contains("couldn't save") || l.text.contains("Couldn't save"))
+    );
+    assert!(summary.iter().any(|l| l.text.contains("worker stopped")));
+    assert!(!logs(&t).contains("private-path"));
+}

@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! `/upload` in the shell: choose folders and files, choose the agencies for
-//! each, then check what each agency would get. Sending comes in a later
-//! version, so for now the last screen only previews.
+//! `/upload` in the shell, from choosing sources to the last agency's result.
 
 mod history;
+mod progress;
+#[cfg(test)]
+mod send_tests;
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -27,7 +28,7 @@ use crate::{
     context::Ctx,
     output::{Tone, out},
     ui::{self, FieldKey, Grid, GridKey, Item, Menu, PathField, Pick, Step, Styles, View},
-    upload,
+    upload::{self, send},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,6 +40,9 @@ enum Screen {
     Sources,
     Targets,
     Review,
+    Sending,
+    Stop,
+    Summary,
 }
 
 /// A line on the first screen.
@@ -61,6 +65,7 @@ pub struct UploadWizard {
     selected: usize,
     menu: Menu,
     plan: Option<Plan>,
+    task: Option<send::Task>,
     sources: Vec<Source>,
     scan: Scan,
     /// For each source, whether it goes to each agency in `AGENCIES`.
@@ -84,6 +89,7 @@ impl UploadWizard {
             selected: 0,
             menu: Menu::new(Vec::new(), false),
             plan: None,
+            task: None,
             sources: Vec::new(),
             scan: Scan::default(),
             targets: Vec::new(),
@@ -92,7 +98,7 @@ impl UploadWizard {
             field: None,
             notice: None,
             grid: None,
-            review: review_menu(ctx),
+            review: review_menu(ctx, false),
         };
         if text.trim().is_empty()
             && let Some(dir) = &ctx.dir
@@ -215,6 +221,7 @@ impl UploadWizard {
             Screen::Sources => self.sources_key(ctx, key),
             Screen::Targets => self.targets_key(ctx, key),
             Screen::Review => self.review_key(ctx, key),
+            Screen::Sending | Screen::Stop | Screen::Summary => self.progress_key(ctx, key),
             _ => match self.history_key(ctx, key) {
                 Ok(step) => step,
                 Err(e) => {
@@ -365,13 +372,18 @@ impl UploadWizard {
 
     fn review_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         match self.review.on_key(key) {
+            Pick::Chose(SEND) => self.send(ctx),
             Pick::Chose(DETAILS) => {
                 let mut lines = vec![out(Tone::Title, ctx.msgs.get("upload.title"))];
                 lines.extend(upload::report(&ctx.msgs, self.plan.as_ref().unwrap()).0);
                 Step::print(lines)
             }
             Pick::Chose(BACK) | Pick::Back => {
-                if self.plan.take().unwrap().original().is_some() {
+                self.notice = None;
+                let plan = self.plan.take().unwrap();
+                if self.task.is_some() {
+                    self.screen = Screen::Summary;
+                } else if plan.original().is_some() {
                     self.actions(ctx);
                 } else {
                     self.screen = Screen::Targets;
@@ -385,6 +397,12 @@ impl UploadWizard {
     pub fn view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
         let m = &ctx.msgs;
         let inner = ui::inner_width(cols);
+        if matches!(
+            self.screen,
+            Screen::Sending | Screen::Stop | Screen::Summary
+        ) {
+            return self.progress_view(ctx, s, inner);
+        }
         let mut body = Vec::new();
         let mut cursor = None;
         let (title, keys) = match self.screen {
@@ -552,16 +570,21 @@ impl UploadWizard {
         if plan.has_held_files() {
             lines.push(Line::styled(m.get("upload.record.hold").to_owned(), s.warn));
         }
+        if upload::needs_exclusive_folder(plan) {
+            lines.push(Line::styled(
+                m.get("upload.send.exclusive").to_owned(),
+                s.warn,
+            ));
+        }
         lines
     }
 }
 
-fn review_menu(ctx: &Ctx) -> Menu {
+fn review_menu(ctx: &Ctx, can_send: bool) -> Menu {
     let m = &ctx.msgs;
+    let send = Item::new(m.get("upload.ui.send"));
     let items = vec![
-        Item::new(m.get("upload.ui.send"))
-            .detail(m.get("upload.ui.send_later"))
-            .disabled(),
+        if can_send { send } else { send.disabled() },
         Item::new(m.get("upload.ui.details")),
         Item::new(m.get("upload.ui.back")),
     ];
@@ -760,13 +783,9 @@ mod tests {
         assert!(text.contains("Shutterstock  1 file · 1.2 MB"), "{text}");
         assert!(text.contains("  1 file not sent"), "{text}");
         assert!(text.contains("Dreamstime    1 file · 2.0 MB"), "{text}");
-        assert!(
-            text.contains("1. Send") && text.contains("not in this version yet"),
-            "{text}"
-        );
-        assert!(text.contains("› 2. See the details"), "{text}");
-        // Send can't be chosen yet; the details go to the scrollback.
-        assert!(w.on_key(&ctx, key(KeyCode::Char('1'))).print.is_empty());
+        assert!(text.contains("› 1. Send"), "{text}");
+        assert!(text.contains("FTPS"), "{text}");
+        assert!(text.contains("2. See the details"), "{text}");
         let step = w.on_key(&ctx, key(KeyCode::Char('2')));
         let printed: Vec<_> = step.print.iter().map(|l| l.text.clone()).collect();
         assert!(
@@ -793,7 +812,7 @@ mod tests {
         assert!(screen(&w, &ctx).contains("with files to send first"));
     }
 
-    fn drawn(view: View) -> (String, u16) {
+    pub(super) fn drawn(view: View) -> (String, u16) {
         use ratatui::{Terminal, backend::TestBackend};
         let height = view.height();
         let mut term = Terminal::new(TestBackend::new(80, height)).unwrap();

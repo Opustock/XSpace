@@ -34,6 +34,11 @@ impl Dialog {
         // Ctrl+C leaves any dialog, as Esc does from its first screen. What a
         // dialog waits on is stopped first, as Esc stops it, so it's told.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            if let Dialog::Upload(wizard) = self
+                && wizard.busy()
+            {
+                return wizard.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
             let mut step = if self.busy() {
                 self.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             } else {
@@ -54,14 +59,16 @@ impl Dialog {
     pub fn busy(&self) -> bool {
         match self {
             Dialog::Accounts(panel) => panel.busy(),
-            Dialog::Settings(_) | Dialog::Upload(_) => false,
+            Dialog::Upload(wizard) => wizard.busy(),
+            Dialog::Settings(_) => false,
         }
     }
 
     pub fn tick(&mut self, ctx: &Ctx) -> Step {
         match self {
             Dialog::Accounts(panel) => panel.tick(ctx),
-            Dialog::Settings(_) | Dialog::Upload(_) => Step::stay(),
+            Dialog::Upload(wizard) => wizard.tick(ctx),
+            Dialog::Settings(_) => Step::stay(),
         }
     }
 

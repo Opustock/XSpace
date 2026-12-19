@@ -168,7 +168,7 @@ pub(crate) fn fingerprint(key: &PublicKey) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use russh::keys::{EcdsaCurve, PrivateKey};
+    use russh::keys::PrivateKey;
 
     use super::*;
     use crate::scan::tests::TempDir;
@@ -177,15 +177,7 @@ pub(crate) mod tests {
         PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
     }
 
-    pub(crate) fn ecdsa() -> PrivateKey {
-        PrivateKey::random(
-            &mut rand::rng(),
-            Algorithm::Ecdsa {
-                curve: EcdsaCurve::NistP256,
-            },
-        )
-        .unwrap()
-    }
+    pub(crate) use crate::testing::ecdsa;
 
     fn record(dir: &TempDir) -> KnownHosts {
         KnownHosts::new(dir.0.join("xspace").join("known_hosts"))

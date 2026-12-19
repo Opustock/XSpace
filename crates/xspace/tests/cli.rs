@@ -368,19 +368,34 @@ fn upload_refuses_unknown_agencies_and_missing_folders() {
 }
 
 #[test]
-fn upload_without_dry_run_sends_nothing_yet() {
+fn upload_without_a_terminal_requires_yes_and_dry_run_always_wins() {
     let t = TempDir::new();
     let batch = batch(&t);
     let o = xspace(
         &t.0,
         &["upload", batch.to_str().unwrap(), "--to", "shutterstock"],
     );
-    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(o.status.code(), Some(0));
     assert!(
-        stdout(&o).contains("This version can't send yet, so nothing was sent."),
+        stdout(&o).contains("Without a terminal, add --yes to send."),
         "{}",
         stdout(&o)
     );
+    let mut args = vec![
+        "upload",
+        batch.to_str().unwrap(),
+        "--to",
+        "shutterstock",
+        "--yes",
+    ];
+    let o = xspace(&t.0, &args);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(stdout(&o).contains("No Shutterstock account"));
+    args.push("--dry-run");
+    let o = xspace(&t.0, &args);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(stdout(&o).contains("Nothing was sent: this was a preview."));
+    assert!(!xspace_core::paths::uploads_dir(&t.0).exists());
 }
 
 // Only paths that never reach the system's credential store: tests must not

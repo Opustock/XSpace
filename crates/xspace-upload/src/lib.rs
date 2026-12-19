@@ -22,5 +22,7 @@ pub mod schedule;
 pub mod sftp;
 pub mod tls;
 
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "test-servers"))]
+#[cfg_attr(not(test), allow(dead_code))]
+#[doc(hidden)]
+pub mod testing;
