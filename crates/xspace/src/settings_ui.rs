@@ -210,6 +210,23 @@ mod tests {
     }
 
     #[test]
+    fn saving_one_setting_keeps_the_others_and_follows_the_file() {
+        let t = TempDir::new();
+        let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
+        // Another window has chosen Indonesian meanwhile.
+        config::update(&t.0, |c| c.language = LanguageSetting::Id).unwrap();
+        let (said, ok) = commands::settings(&mut ctx, &["update".into(), "off".into()]);
+        assert!(ok);
+        assert_eq!(
+            said[0].text,
+            "Shell tidak akan bertanya ke GitHub soal versi baru."
+        );
+        let saved = config::load(&t.0).0;
+        assert_eq!(saved.language, LanguageSetting::Id);
+        assert!(!saved.update_check());
+    }
+
+    #[test]
     fn esc_in_the_choices_goes_back_without_saving() {
         let t = TempDir::new();
         let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);

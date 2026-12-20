@@ -414,7 +414,6 @@ fn set_language(ctx: &mut Ctx, value: &str) -> (Output, bool) {
     if let Err(failed) = save(ctx, |c| c.language = setting) {
         return failed;
     }
-    ctx.refresh_language();
     let name = ctx.lang_name(Lang::resolve(setting, ctx.locale.as_deref()));
     let mut o = vec![out(
         Tone::Ok,
@@ -439,7 +438,8 @@ fn set_update(ctx: &mut Ctx, value: &str) -> (Output, bool) {
             return (vec![out(Tone::Warn, text)], false);
         }
     };
-    if let Err(failed) = save(ctx, |c| c.update = Some(Update { check: Some(check) })) {
+    let change = |c: &mut Config| c.update.get_or_insert_with(Update::default).check = Some(check);
+    if let Err(failed) = save(ctx, change) {
         return failed;
     }
     let said = if check {
@@ -450,7 +450,8 @@ fn set_update(ctx: &mut Ctx, value: &str) -> (Output, bool) {
     (vec![out(Tone::Ok, ctx.msgs.get(said))], true)
 }
 
-/// Writes one change into the settings file, keeping the rest of it.
+/// Writes one change into the settings file, keeping the rest of it. The
+/// language then follows the file, which another window may have changed.
 fn save(ctx: &mut Ctx, change: impl FnOnce(&mut Config)) -> Result<(), (Output, bool)> {
     let Some(dir) = ctx.dir.clone() else {
         return Err((
@@ -472,6 +473,7 @@ fn save(ctx: &mut Ctx, change: impl FnOnce(&mut Config)) -> Result<(), (Output, 
         }
     }
     ctx.config_status = LoadStatus::Loaded;
+    ctx.refresh_language();
     Ok(())
 }
 
