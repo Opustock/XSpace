@@ -196,10 +196,17 @@ impl Item<'_> {
             return outcome;
         }
         let sent = bytes.into_inner();
-        if sent == NOT_OPEN && refused(&outcome) && open.as_ref().unwrap().usable() {
-            // The connection got its answer and can take the next file
-            // without a new login.
-            return outcome;
+        if sent == NOT_OPEN {
+            // Both clients mark a session unusable from STOR or OPEN until its
+            // final reply. A usable one never sent the command or was refused:
+            // nothing to clean up, except after 425 or 426.
+            let usable = open.as_ref().unwrap().usable();
+            if refused(&outcome) || (usable && !data_refused(&outcome)) {
+                if !usable {
+                    *open = None;
+                }
+                return outcome;
+            }
         }
         // Anything else may have created the file before the transfer began,
         // so check for it as after a cut.
@@ -359,8 +366,6 @@ fn interrupted(outcome: &Outcome) -> bool {
 }
 
 /// The server refused STOR or OPEN outright, which leaves nothing behind.
-/// After 425 or 426 the data connection failed instead: the file may exist,
-/// and XFtp got past every 425 at Shutterstock on a new connection.
 fn refused(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Failed(Failure::Connection(e)) => match e.as_ref() {
@@ -370,6 +375,16 @@ fn refused(outcome: &Outcome) -> bool {
         },
         _ => false,
     }
+}
+
+/// After 425 or 426 the data connection failed instead: the file may exist,
+/// and XFtp got past every 425 at Shutterstock on a new connection.
+fn data_refused(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Failed(Failure::Connection(e))
+            if matches!(e.as_ref(), Error::Ftps(ftps::Error::Refused(r)) if matches!(r.code, 425 | 426))
+    )
 }
 
 fn lost_reply(outcome: &Outcome) -> bool {

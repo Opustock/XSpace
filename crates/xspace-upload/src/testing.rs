@@ -168,6 +168,8 @@ pub(crate) struct Behavior {
     pub refuse_overwrite: bool,
     /// Answers every STOR with this code.
     pub refuse_store: Option<u16>,
+    /// Closes each passive listener before the client can reach it.
+    pub close_passive: bool,
     /// Names STOR still takes when refuse_store is set.
     pub store_ok: &'static [&'static str],
     /// Leaves an empty file behind a refused STOR, as a server that creates
@@ -220,6 +222,7 @@ impl Default for Behavior {
             epsv: true,
             refuse_overwrite: false,
             refuse_store: None,
+            close_passive: false,
             store_ok: &[],
             empty_on_refusal: false,
             size_pause: None,
@@ -371,7 +374,9 @@ impl Session {
                 "EPSV" if self.behavior.epsv => {
                     let listener = TcpListener::bind("127.0.0.1:0").await?;
                     let port = listener.local_addr()?.port();
-                    passive = Some(listener);
+                    if !self.behavior.close_passive {
+                        passive = Some(listener);
+                    }
                     format!("229 Entering Extended Passive Mode (|||{port}|)")
                 }
                 "PASV" => {

@@ -445,6 +445,28 @@ async fn a_failed_data_connection_is_retried_on_a_new_login_after_removing_any_l
 }
 
 #[tokio::test]
+async fn a_data_connection_that_never_opened_needs_no_cleanup() {
+    let batch = Batch::new(&[("a.mp4", 40)]);
+    let (ca, server) = ftps_server(Behavior {
+        close_passive: true,
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(results(&events), [("dreamstime", 0, 3, "connect")]);
+    let state = server.state();
+    let count = |command: &str| {
+        state
+            .commands
+            .iter()
+            .filter(|c| c.starts_with(command))
+            .count()
+    };
+    // Three attempts on the one login, and no STOR ever went out.
+    assert_eq!((count("PASS"), count("STOR"), count("SIZE")), (1, 0, 3));
+}
+
+#[tokio::test]
 async fn a_name_taken_after_the_first_attempt_is_held_not_called_existing() {
     let batch = Batch::new(&[("a.mp4", 40)]);
     let (ca, server) = ftps_server(Behavior {
