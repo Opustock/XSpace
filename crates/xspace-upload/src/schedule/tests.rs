@@ -1245,3 +1245,72 @@ async fn a_trickling_transfer_is_only_marked_unless_restarts_are_on() {
         1
     );
 }
+
+/// Read the events until `Finished`, for uploads that take longer than
+/// `until` allows.
+async fn drain(run: &Running, limit: Duration) -> Vec<Event> {
+    let mut events = vec![];
+    let wait = async {
+        loop {
+            match run.events.try_recv() {
+                Ok(Event::Finished) => return,
+                Ok(event) => events.push(event),
+                Err(mpsc::TryRecvError::Empty) => sleep(Duration::from_millis(5)).await,
+                Err(mpsc::TryRecvError::Disconnected) => panic!("upload ended early"),
+            }
+        }
+    };
+    timeout(limit, wait).await.expect("timed out");
+    events
+}
+
+/// How fast files go out over loopback, to compare builds, such as musl's
+/// against glibc's. Client and servers share the process, so this is an
+/// upper bound, not what an agency sees.
+#[tokio::test]
+#[ignore = "a measurement: run it alone, in a release build, with --ignored --nocapture"]
+async fn loopback_rate() {
+    const FILES: usize = 8;
+    const MIB: usize = 32;
+    const ROUNDS: usize = 3;
+    let names: Vec<String> = (0..FILES).map(|i| format!("{i}.mp4")).collect();
+    let entries: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), MIB << 20)).collect();
+    let batch = Batch::new(&entries);
+    let (ca, ftp) = ftps_server(Behavior::default()).await;
+    // One server per protocol for every round: a new SFTP server has a new
+    // host key, which a port used again would turn into a changed key.
+    let ssh = SftpServer::start(SftpBehavior::default()).await;
+    let connections = Options::default().connections;
+    for protocol in ["FTPS", "SFTP"] {
+        let mut rates = vec![];
+        for _ in 0..ROUNDS {
+            ftp.state().files.clear();
+            ssh.state().files.clear();
+            let started = Instant::now();
+            let run = match protocol {
+                "FTPS" => batch.run(
+                    Some(&ca),
+                    vec![batch.dest("dreamstime", ftp.port)],
+                    Options::default(),
+                ),
+                _ => batch.ssh(ssh.port, Options::default()),
+            };
+            let events = drain(&run, Duration::from_secs(600)).await;
+            let took = started.elapsed().as_secs_f64();
+            let sent = results(&events)
+                .iter()
+                .filter(|(.., reason)| matches!(*reason, "sent" | "verified"))
+                .count();
+            assert_eq!(sent, FILES, "{events:?}");
+            rates.push((FILES * MIB) as f64 / took);
+        }
+        let shown: Vec<String> = rates.iter().map(|r| format!("{r:.1}")).collect();
+        rates.sort_by(f64::total_cmp);
+        println!(
+            "loopback_rate {protocol}: {FILES} files of {MIB} MiB over {connections} connections, \
+             MiB/s by round: {}; median {:.1}",
+            shown.join(", "),
+            rates[ROUNDS / 2]
+        );
+    }
+}
