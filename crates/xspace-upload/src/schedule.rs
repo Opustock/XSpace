@@ -13,7 +13,11 @@ use std::{
     cmp::Reverse,
     collections::HashSet,
     io,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -53,6 +57,9 @@ pub struct Destination {
 pub struct Options {
     /// For each agency, not shared between them.
     pub connections: usize,
+    /// Restart a transfer that has slowed to a trickle. Off until the rule
+    /// has been calibrated on real uploads.
+    pub restart_slow: bool,
     pub ftps: ftps::Options,
     pub sftp: sftp::Options,
 }
@@ -61,6 +68,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             connections: 4,
+            restart_slow: false,
             ftps: ftps::Options::default(),
             sftp: sftp::Options::default(),
         }
@@ -114,6 +122,9 @@ pub enum State {
     Done {
         outcome: Outcome,
         took: Duration,
+        /// The slow-transfer rule would have restarted an attempt, whether
+        /// or not restarts are on.
+        trickled: bool,
     },
 }
 
@@ -496,6 +507,7 @@ impl Job {
                 job: &self,
                 index,
                 attempt: 1,
+                trickled: AtomicBool::new(false),
             };
             // A crash after STOR but before Done must not cause an automatic resend.
             if !item.checkpoint(Status::Unconfirmed).await {
@@ -520,6 +532,7 @@ impl Job {
             item.report(State::Done {
                 outcome,
                 took: started.elapsed(),
+                trickled: item.trickled.load(Relaxed),
             });
             if failing {
                 self.block(Arc::new(check::Error::Failing));
@@ -542,6 +555,7 @@ struct Item<'a> {
     job: &'a Job,
     index: usize,
     attempt: u8,
+    trickled: AtomicBool,
 }
 
 impl Item<'_> {

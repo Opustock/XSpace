@@ -954,6 +954,7 @@ async fn one_trickling_connection_is_replaced_while_its_peer_finishes() {
     .await;
     let mut options = Options {
         connections: 2,
+        restart_slow: true,
         ..Options::default()
     };
     options.sftp.requests = 1;
@@ -992,4 +993,84 @@ async fn one_trickling_connection_is_replaced_while_its_peer_finishes() {
     );
     assert_eq!(state.files["a.mp4"].len(), 4 << 20);
     assert_eq!(state.files["b.mp4"].len(), 3 << 20);
+}
+
+#[tokio::test]
+async fn a_trickling_transfer_is_only_marked_unless_restarts_are_on() {
+    let batch = Batch::new(&[("a.mp4", 4 << 20), ("b.mp4", 3 << 20)]);
+    let server = SftpServer::start(SftpBehavior {
+        write_pause: Some(Duration::from_millis(300)),
+        faults: Some(1),
+        ..SftpBehavior::default()
+    })
+    .await;
+    let mut options = Options {
+        connections: 2,
+        ..Options::default()
+    };
+    options.sftp.requests = 1;
+    let run = batch.ssh(server.port, options);
+    // The rule needs a full window and a finished file to compare with.
+    let mut events = until(&run, |e| {
+        matches!(
+            e,
+            Event::File {
+                state: State::Progress { slow: true, .. },
+                ..
+            }
+        )
+    })
+    .await;
+    // A restart would clean up and announce its retry within about 1 s.
+    let quiet = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut finished = false;
+    while tokio::time::Instant::now() < quiet && !finished {
+        match run.events.try_recv() {
+            Ok(event) => {
+                finished = matches!(event, Event::Finished);
+                events.push(event);
+            }
+            Err(_) => sleep(Duration::from_millis(5)).await,
+        }
+    }
+    run.stop(Stop::Now);
+    if !finished {
+        events.extend(finish(&run).await);
+    }
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::File {
+            state: State::Retrying { .. },
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::File {
+            index: 0,
+            state: State::Done {
+                outcome: Outcome::Stopped,
+                trickled: true,
+                ..
+            },
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::File {
+            index: 1,
+            state: State::Done {
+                outcome: Outcome::Sent { .. },
+                trickled: false,
+                ..
+            },
+            ..
+        }
+    )));
+    let state = server.state();
+    assert_eq!(
+        state.requests.iter().filter(|r| *r == "open a.mp4").count(),
+        1
+    );
 }

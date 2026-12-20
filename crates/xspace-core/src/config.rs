@@ -52,10 +52,13 @@ pub struct Config {
     pub upload: Option<Upload>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Upload {
     /// Per agency. None lets the scheduler choose its default.
     pub connections: Option<usize>,
+    /// Restart a transfer that has slowed to a trickle. Off when None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_slow: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -82,7 +85,8 @@ const HEADER: &str = "\
 # language: auto (follow the system), en or id.
 # [accounts.<agency>]: username, and host and port when they differ from XSpace's.
 # Passwords are never kept here: they're in the system's credential store.
-# [upload]: connections per agency (default 4).
+# [upload]: connections per agency (default 4), and restart_slow = true to restart
+# transfers that slow to a trickle (off by default).
 
 ";
 
@@ -148,9 +152,17 @@ mod tests {
     #[test]
     fn changing_language_preserves_the_upload_connection_count() {
         let t = TempDir::new();
-        fs::write(paths::config_file(&t.0), "[upload]\nconnections = 2\n").unwrap();
+        fs::write(
+            paths::config_file(&t.0),
+            "[upload]\nconnections = 2\nrestart_slow = true\n",
+        )
+        .unwrap();
         update(&t.0, |c| c.language = LanguageSetting::Id).unwrap();
-        assert_eq!(load(&t.0).0.upload.unwrap().connections, Some(2));
+        let upload = load(&t.0).0.upload.unwrap();
+        assert_eq!(
+            (upload.connections, upload.restart_slow),
+            (Some(2), Some(true))
+        );
     }
 
     #[test]

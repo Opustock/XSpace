@@ -26,3 +26,5 @@ All notable changes to XSpace are recorded here. The format follows
   file was found and removed.
 - Upload stops sending to an agency after three files in a row fail there, and a file the server refuses no longer
   costs a new login.
+- Slow transfers are marked as slow but not restarted, unless `restart_slow = true` is set under `[upload]` in the
+  settings file.

@@ -75,6 +75,12 @@ pub fn prepare(ctx: &Ctx, plan: &Plan) -> Result<Ready, (Output, u8)> {
         }
         options.connections = n;
     }
+    options.restart_slow = ctx
+        .config
+        .upload
+        .as_ref()
+        .and_then(|u| u.restart_slow)
+        .unwrap_or(false);
     let agencies = plan
         .previews()
         .iter()
@@ -383,7 +389,11 @@ impl Batch {
                             ],
                         );
                     }
-                    State::Done { outcome, took } => {
+                    State::Done {
+                        outcome,
+                        took,
+                        trickled,
+                    } => {
                         row.active.remove(&index);
                         let mut fields = vec![
                             ("agency", json!(agency)),
@@ -391,6 +401,10 @@ impl Batch {
                             ("bytes", json!(size)),
                             ("dur_ms", json!(took.as_millis())),
                         ];
+                        // Calibration data for the slow-transfer rule.
+                        if trickled {
+                            fields.push(("trickled", json!(true)));
+                        }
                         let (tone, reason, text) = match outcome {
                             Outcome::Sent { resumed, by_size } => {
                                 row.sent += 1;

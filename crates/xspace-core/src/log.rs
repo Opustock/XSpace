@@ -23,7 +23,7 @@ use crate::{paths, time};
 pub const FIELDS: &[&str] = &[
     "v", "at", "event", "session", "cmd", "rc", "dur_ms", "version", "os", "arch", "lang", "lvl",
     "agency", "stage", "reason", "code", "tls", "files", "bytes", "bps", "attempt", "resumed",
-    "by_size",
+    "by_size", "trickled",
 ];
 
 /// Log files older than this many months are removed when a session starts.

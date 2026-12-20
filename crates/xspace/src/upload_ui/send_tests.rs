@@ -49,6 +49,7 @@ fn context(t: &TempDir, port: u16, lang: &str) -> Ctx {
     .unwrap();
     ctx.config.upload = Some(config::Upload {
         connections: Some(1),
+        ..config::Upload::default()
     });
     ctx
 }
@@ -404,6 +405,7 @@ fn a_late_stop_does_not_change_a_fully_confirmed_result() {
             by_size: false,
         },
         took: Duration::from_secs(1),
+        trickled: false,
     };
     batch.event(
         &ctx,
@@ -777,6 +779,7 @@ fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
                     by_size: false,
                 },
                 took,
+                trickled: true,
             },
         ),
         true,
@@ -801,7 +804,8 @@ fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
     assert!(events.iter().any(|v| v["attempt"] == 2
         && v["bytes"] == 2_000_000
         && v["bps"] == 1_000_000
-        && v["resumed"] == true));
+        && v["resumed"] == true
+        && v["trickled"] == true));
 }
 
 #[test]
@@ -813,6 +817,7 @@ fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
         let state = State::Done {
             outcome: Outcome::Failed(error),
             took: Duration::ZERO,
+            trickled: false,
         };
         batch.event(
             &ctx,

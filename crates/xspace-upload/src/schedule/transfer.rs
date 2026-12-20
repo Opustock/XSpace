@@ -268,8 +268,15 @@ impl Item<'_> {
                     }
                     let reference = self.job.queue.lock().unwrap().reference;
                     let pace = window.sample(sent, size, reference, backoff(self.attempt) + SETTLE);
+                    if pace.restart {
+                        self.trickled.store(true, Relaxed);
+                    }
                     self.report(State::Progress { bytes: sent, bps: pace.bps, slow: pace.slow });
-                    if pace.restart && self.attempt < ATTEMPTS && stop.borrow().is_none() {
+                    if pace.restart
+                        && self.job.options.restart_slow
+                        && self.attempt < ATTEMPTS
+                        && stop.borrow().is_none()
+                    {
                         return Outcome::Failed(Failure::Trickle);
                     }
                 }
