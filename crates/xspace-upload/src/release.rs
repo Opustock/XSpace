@@ -33,6 +33,9 @@ pub enum Error {
     Timeout,
     /// The connection or its handshake failed.
     Network(io::Error),
+    /// The answer neither named a release nor said there is none, as a
+    /// refusal or an error page doesn't.
+    Answer,
 }
 
 /// The latest release's version, such as "0.2.0", if GitHub names one within
@@ -100,30 +103,48 @@ async fn exchange(
         }
         head.extend_from_slice(&buf[..n]);
     }
-    Ok(tag(&head))
+    tag(&head)
 }
 
 /// The version that a redirect to a release's page names, as in
-/// `Location: https://github.com/Opustock/XSpace/releases/tag/v0.2.0`.
-fn tag(answer: &[u8]) -> Option<String> {
-    let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&answer[..end]).ok()?;
+/// `Location: https://github.com/Opustock/XSpace/releases/tag/v0.2.0`. None
+/// when the page is missing, or when GitHub sends to the list of releases
+/// because there is none.
+fn tag(answer: &[u8]) -> Result<Option<String>, Error> {
+    let end = answer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or(Error::Answer)?;
+    let head = std::str::from_utf8(&answer[..end]).map_err(|_| Error::Answer)?;
     let mut lines = head.split("\r\n");
-    let mut status = lines.next()?.split(' ');
-    if !status.next()?.starts_with("HTTP/1.")
-        || !matches!(status.next()?, "301" | "302" | "303" | "307" | "308")
-    {
-        return None;
+    let mut status = lines.next().unwrap_or_default().split(' ');
+    if !status.next().is_some_and(|v| v.starts_with("HTTP/1.")) {
+        return Err(Error::Answer);
     }
-    let location = lines.find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("location")
-            .then_some(value.trim())
-    })?;
-    let (_, tag) = location.split_once("/releases/tag/")?;
-    let version = tag.strip_prefix('v').unwrap_or(tag);
-    is_version(version).then(|| version.to_owned())
+    match status.next() {
+        Some("404") => return Ok(None),
+        Some("301" | "302" | "303" | "307" | "308") => {}
+        _ => return Err(Error::Answer),
+    }
+    let location = lines
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("location")
+                .then_some(value.trim())
+        })
+        .ok_or(Error::Answer)?;
+    if let Some((_, tag)) = location.split_once("/releases/tag/") {
+        let version = tag.strip_prefix('v').unwrap_or(tag);
+        return match is_version(version) {
+            true => Ok(Some(version.to_owned())),
+            false => Err(Error::Answer),
+        };
+    }
+    match location.ends_with("/releases") {
+        true => Ok(None),
+        false => Err(Error::Answer),
+    }
 }
 
 /// A version as `MAJOR.MINOR.PATCH`, maybe with a pre-release such as `-rc.1`.
@@ -221,33 +242,42 @@ mod tests {
     #[test]
     fn the_tag_comes_from_a_redirect_to_a_release_page() {
         let page = "https://github.com/Opustock/XSpace/releases/tag";
+        let found = |status, location: &str| tag(&answer(status, location)).ok();
         assert_eq!(
-            tag(&answer("302 Found", &format!("{page}/v0.2.0"))),
-            Some("0.2.0".into())
+            found("302 Found", &format!("{page}/v0.2.0")),
+            Some(Some("0.2.0".into()))
         );
         assert_eq!(
-            tag(&answer("301 Moved", &format!("{page}/0.1.0-rc.2"))),
-            Some("0.1.0-rc.2".into())
+            found("301 Moved", &format!("{page}/0.1.0-rc.2")),
+            Some(Some("0.1.0-rc.2".into()))
         );
         let lower = b"HTTP/1.1 302 Found\r\nlocation:  /x/releases/tag/v1.0.0 \r\n\r\n";
-        assert_eq!(tag(lower), Some("1.0.0".into()));
-        // No release yet, a private repository, or anything else.
-        for (status, location) in [
-            ("302 Found", "https://github.com/Opustock/XSpace/releases"),
-            ("404 Not Found", &format!("{page}/v0.2.0")),
+        assert_eq!(tag(lower).ok(), Some(Some("1.0.0".into())));
+        // No release yet, or a private repository.
+        let list = "https://github.com/Opustock/XSpace/releases";
+        assert_eq!(found("302 Found", list), Some(None));
+        assert_eq!(found("404 Not Found", ""), Some(None));
+        // Anything else says nothing either way: a known version stays known.
+        let unclear: [(&str, &str); 9] = [
             ("200 OK", &format!("{page}/v0.2.0")),
+            ("429 Too Many Requests", ""),
+            ("503 Service Unavailable", ""),
+            (
+                "301 Moved",
+                "https://github.com/Elsewhere/XSpace/releases/latest",
+            ),
             ("302 Found", &format!("{page}/latest")),
             ("302 Found", &format!("{page}/v1.2")),
             ("302 Found", &format!("{page}/v1.02.0")),
             ("302 Found", &format!("{page}/v1.2.3+build")),
             ("302 Found", &format!("{page}/v1.2.3-\u{1b}[31m")),
-        ] {
-            assert_eq!(tag(&answer(status, location)), None, "{status} {location}");
+        ];
+        for (status, location) in unclear {
+            let said = tag(&answer(status, location));
+            assert!(matches!(said, Err(Error::Answer)), "{status} {location}");
         }
-        assert_eq!(
-            tag(b"HTTP/1.1 302 Found\r\nLocation: /releases/tag/v1.0.0"),
-            None
-        );
+        let cut = tag(b"HTTP/1.1 302 Found\r\nLocation: /releases/tag/v1.0.0");
+        assert!(matches!(cut, Err(Error::Answer)));
     }
 
     #[test]
