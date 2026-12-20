@@ -22,3 +22,5 @@ All notable changes to XSpace are recorded here. The format follows
 - `/upload` sends files, shows progress by agency and lets you stop, resume or retry failed files.
 - `xspace upload` asks before sending and only previews without a terminal unless you pass `--yes`.
 - When an agency won't delete a partial file, the upload carries on and holds that file for you to check.
+- A transfer to Adobe Stock or Vecteezy that breaks off is held for you to check, not sent again, unless its partial
+  file was found and removed.

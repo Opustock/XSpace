@@ -638,6 +638,27 @@ async fn an_sftp_partial_that_appears_late_is_removed_before_the_retry() {
 }
 
 #[tokio::test]
+async fn an_sftp_cut_with_no_part_in_sight_is_held_rather_than_sent_again() {
+    let batch = Batch::new(&[("a.mp4", 256 << 10), ("b.mp4", 128 << 10)]);
+    let server = SftpServer::start(SftpBehavior {
+        cut_after: Some(32768),
+        faults: Some(1),
+        hide_partial: true,
+        ..SftpBehavior::default()
+    })
+    .await;
+    let events = finish(&batch.ssh(server.port, serial())).await;
+    assert_eq!(
+        results(&events),
+        [("adobe", 0, 1, "cleanup"), ("adobe", 1, 1, "sent")],
+        "{events:?}"
+    );
+    let state = server.state();
+    assert_eq!(state.requests, ["open a.mp4", "open b.mp4", "close b.mp4"]);
+    assert!(!state.files.contains_key("a.mp4"));
+}
+
+#[tokio::test]
 async fn an_extra_session_refused_with_421_leaves_the_queue_for_the_first() {
     let batch = Batch::new(&[("a.mp4", 320 << 10), ("b.mp4", 2), ("c.mp4", 1)]);
     let (ca, server) = ftps_server(Behavior {

@@ -606,6 +606,8 @@ pub struct SftpBehavior {
     pub faults: Option<usize>,
     /// Publish a cut file only after the first stat on a fresh connection.
     pub late_partial: bool,
+    /// Keep a cut file out of sight, as AWS may for a while after a cut.
+    pub hide_partial: bool,
     /// Answers writes with a failure once a file has this many bytes, as a
     /// full disk would.
     pub fail_after: Option<usize>,
@@ -630,6 +632,7 @@ impl Default for SftpBehavior {
             cut_after: None,
             faults: None,
             late_partial: false,
+            hide_partial: false,
             fail_after: None,
             close_pause: None,
             refuse_open: false,
@@ -924,6 +927,9 @@ impl russh_sftp::server::Handler for Files {
                 if self.behavior.late_partial {
                     let file = state.files.remove(&name).unwrap();
                     state.pending.insert(name.clone(), file);
+                }
+                if self.behavior.hide_partial {
+                    state.files.remove(&name);
                 }
                 state.partial.push(name);
             }

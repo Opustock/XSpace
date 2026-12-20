@@ -218,6 +218,11 @@ impl Item<'_> {
             },
             Ok(Ok(Remote::Whole | Remote::Unconfirmed)) => Outcome::Failed(Failure::Unconfirmed),
             Ok(Ok(Remote::Unsafe)) => Outcome::Failed(Failure::Cleanup(None)),
+            // AWS can store the part it received long after a cut, even over
+            // a complete retry. Only a part seen and removed is settled.
+            Ok(Ok(Remote::Absent)) if self.job.agency.protocol == Protocol::Sftp => {
+                Outcome::Failed(Failure::Cleanup(None))
+            }
             Ok(Ok(Remote::Removed | Remote::Absent)) => outcome,
         }
     }
