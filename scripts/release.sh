@@ -7,8 +7,9 @@
 #   scripts/release.sh check <ref> <targets> <private> <notes>
 #       Prints version=<version> and matrix=<JSON> for GITHUB_OUTPUT. <targets> is linux, for Linux x64 alone, or
 #       all, which takes in Linux arm64 only when <private> is false.
-#       For a tag, <ref> must be refs/tags/v<version>, on main, and CHANGELOG.md must have a section for the
-#       version, which is written to the <notes> file. A pre-release may use the Unreleased section instead.
+#       For a tag, the repository must be public, <ref> must be refs/tags/v<version>, on main, and CHANGELOG.md
+#       must have a section for the version, which is written to the <notes> file. A pre-release may use the
+#       Unreleased section instead.
 #   scripts/release.sh smoke <binary> <target> <version>
 #       Runs a built binary and checks what it links to. Prints a line for the run's summary.
 #   scripts/release.sh package <version> <binaries> <licenses> <out>
@@ -29,7 +30,7 @@ die() {
 }
 
 usage() {
-    sed -n '6,17p' "$0" >&2
+    awk 'NR > 5 { if (!/^#/) exit; print }' "$0" >&2
     exit 2
 }
 
@@ -43,10 +44,17 @@ section() {
 
 check() {
     local ref=$1 targets=$2 private=$3 notes=$4 version tag include
+    case $private in
+    true | false) ;;
+    *) die "private must be true or false, not '$private'" ;;
+    esac
     version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "Cargo.toml has no version"
     if [[ $ref == refs/tags/* ]]; then
         tag=${ref#refs/tags/}
+        # Before the matrix spends its minutes: the release job attests the archives, which GitHub's Free plan
+        # allows for public repositories only.
+        [[ $private == false ]] || die "The repository is private: tag a release once it's public."
         [[ $tag == "v$version" ]] || die "The tag $tag doesn't match the version in Cargo.toml, $version."
         git merge-base --is-ancestor HEAD refs/remotes/origin/main || die "The tag $tag isn't on main."
         section "$version" > "$notes"
@@ -55,10 +63,6 @@ check() {
         fi
         grep -q '[^[:space:]]' "$notes" || die "CHANGELOG.md has nothing under [$version]."
     fi
-    case $private in
-    true | false) ;;
-    *) die "private must be true or false, not '$private'" ;;
-    esac
     include='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-26.04"}'
     case $targets in
     linux) ;;
