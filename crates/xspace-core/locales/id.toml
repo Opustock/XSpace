@@ -295,3 +295,4 @@
 "net.reason.unconfirmed" = "berkas terkirim utuh, tapi server tidak mengonfirmasinya"
 "net.reason.roots" = "sertifikat akar sistem tidak bisa dimuat"
 "net.reason.internal" = "terjadi kesalahan di dalam XSpace"
+"net.reason.failing" = "3 berkas berturut-turut gagal, jadi sisanya tidak dikirim"

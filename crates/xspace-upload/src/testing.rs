@@ -166,6 +166,8 @@ pub(crate) struct Behavior {
     pub epsv: bool,
     /// Refuses to overwrite a file, as Dreamstime does.
     pub refuse_overwrite: bool,
+    /// Answers every STOR with this code.
+    pub refuse_store: Option<u16>,
     pub size_pause: Option<Duration>,
     /// Waits this long after each read of a file.
     pub read_pause: Option<Duration>,
@@ -212,6 +214,7 @@ impl Default for Behavior {
             tickets: 2,
             epsv: true,
             refuse_overwrite: false,
+            refuse_store: None,
             size_pause: None,
             read_pause: None,
             stall: false,
@@ -426,6 +429,11 @@ impl Session {
             drop(passive);
             tokio::time::sleep(Duration::from_millis(100)).await;
             return Ok(Some("550 Overwrite permission denied".to_owned()));
+        }
+        if let Some(code) = self.behavior.refuse_store {
+            drop(passive);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            return Ok(Some(format!("{code} Not allowed")));
         }
         let Some(listener) = passive else {
             return Ok(Some("425 EPSV or PASV first".to_owned()));

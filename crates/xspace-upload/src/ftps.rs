@@ -338,6 +338,12 @@ impl Client {
         }
     }
 
+    /// False once an exchange broke off midway: the session can't take
+    /// another command.
+    pub fn usable(&self) -> bool {
+        !self.broken
+    }
+
     /// Deletes a file. False when the server has no such file or won't say (550).
     pub async fn delete(&mut self, path: &str) -> Result<bool, Error> {
         check_argument(path)?;

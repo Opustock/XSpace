@@ -116,7 +116,11 @@ mod tests {
         ftps.into_iter()
             .map(check::Error::Ftps)
             .chain(sftp.into_iter().map(check::Error::Sftp))
-            .chain([check::Error::Roots("x".into()), check::Error::Internal])
+            .chain([
+                check::Error::Roots("x".into()),
+                check::Error::Internal,
+                check::Error::Failing,
+            ])
             .collect()
     }
 

@@ -72,6 +72,13 @@ impl Open {
         }
     }
 
+    fn usable(&self) -> bool {
+        match self {
+            Self::Ftps(c) => c.usable(),
+            Self::Sftp(c) => c.usable(),
+        }
+    }
+
     async fn delete(&mut self, name: &str) -> Result<bool, Error> {
         match self {
             Self::Ftps(c) => c.delete(name).await.map_err(Error::Ftps),
@@ -186,11 +193,16 @@ impl Item<'_> {
                 .sent(file.size, started.elapsed());
             return outcome;
         }
-        let mut old = open.take().unwrap();
         let sent = bytes.into_inner();
         if sent == NOT_OPEN {
+            // A refused STOR or OPEN leaves nothing behind, and a connection
+            // that got the answer can take the next file without a new login.
+            if !open.as_ref().unwrap().usable() {
+                *open = None;
+            }
             return outcome;
         }
+        let mut old = open.take().unwrap();
         // A stop after the last progress report is not a lost final reply:
         // the client might not even have sent CLOSE. Never claim success.
         let lost = lost_reply(&outcome);

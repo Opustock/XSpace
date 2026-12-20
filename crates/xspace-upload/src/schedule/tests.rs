@@ -357,6 +357,84 @@ async fn a_refused_open_is_not_a_partial_upload() {
     assert_eq!(server.state().requests, ["open a.mp4"]);
 }
 
+fn stopped_for_failing(events: &[Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(e, Event::Blocked { error, .. } if matches!(error.as_ref(), check::Error::Failing))
+    })
+}
+
+#[tokio::test]
+async fn files_refused_one_after_another_stop_the_agency_on_one_login() {
+    let batch = Batch::new(&[
+        ("a.mp4", 50),
+        ("b.mp4", 40),
+        ("c.mp4", 30),
+        ("d.mp4", 20),
+        ("e.mp4", 10),
+    ]);
+    let server = SftpServer::start(SftpBehavior {
+        refuse_open: true,
+        ..SftpBehavior::default()
+    })
+    .await;
+    let events = finish(&batch.ssh(server.port, serial())).await;
+    assert_eq!(
+        results(&events),
+        [
+            ("adobe", 0, 1, "refused"),
+            ("adobe", 1, 1, "refused"),
+            ("adobe", 2, 1, "refused")
+        ]
+    );
+    assert!(stopped_for_failing(&events));
+    let state = server.state();
+    assert_eq!(state.logins, 1);
+    assert_eq!(state.requests, ["open a.mp4", "open b.mp4", "open c.mp4"]);
+}
+
+#[tokio::test]
+async fn refused_stors_keep_the_login_and_stop_after_three_files() {
+    let batch = Batch::new(&[("a.mp4", 40), ("b.mp4", 30), ("c.mp4", 20), ("d.mp4", 10)]);
+    let (ca, server) = ftps_server(Behavior {
+        refuse_store: Some(553),
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(
+        results(&events),
+        [
+            ("dreamstime", 0, 1, "refused"),
+            ("dreamstime", 1, 1, "refused"),
+            ("dreamstime", 2, 1, "refused")
+        ]
+    );
+    assert!(stopped_for_failing(&events));
+    let state = server.state();
+    let count = |command: &str| {
+        state
+            .commands
+            .iter()
+            .filter(|c| c.starts_with(command))
+            .count()
+    };
+    assert_eq!((count("PASS"), count("STOR")), (1, 3));
+}
+
+#[tokio::test]
+async fn files_already_at_the_agency_are_not_failures_of_the_agency() {
+    let batch = Batch::new(&[("a.mp4", 40), ("b.mp4", 30), ("c.mp4", 20), ("d.mp4", 10)]);
+    let server = SftpServer::start(SftpBehavior::default()).await;
+    for name in ["a.mp4", "b.mp4", "c.mp4", "d.mp4"] {
+        server.state().files.insert(name.into(), b"older".to_vec());
+    }
+    let events = finish(&batch.ssh(server.port, serial())).await;
+    let results = results(&events);
+    assert_eq!(results.len(), 4);
+    assert!(results.iter().all(|r| r.3 == "exists"), "{results:?}");
+    assert!(!events.iter().any(|e| matches!(e, Event::Blocked { .. })));
+}
+
 #[tokio::test]
 async fn two_cuts_then_success_from_zero_after_each_delete() {
     let batch = Batch::new(&[("a.mp4", 256 << 10)]);

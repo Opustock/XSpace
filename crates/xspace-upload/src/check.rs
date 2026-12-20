@@ -74,6 +74,8 @@ pub enum Error {
     Roots(String),
     /// The check ended without an outcome, as when its thread couldn't start.
     Internal,
+    /// Files failed one after another, so no more were tried.
+    Failing,
 }
 
 impl Error {
@@ -84,6 +86,7 @@ impl Error {
             Error::Sftp(err) => err.reason(),
             Error::Roots(_) => "roots",
             Error::Internal => "internal",
+            Error::Failing => "failing",
         }
     }
 
@@ -92,7 +95,7 @@ impl Error {
         match self {
             Error::Ftps(err) => err.reply().map(|reply| u32::from(reply.code)),
             Error::Sftp(err) => err.status().map(|status| status.code),
-            Error::Roots(_) | Error::Internal => None,
+            Error::Roots(_) | Error::Internal | Error::Failing => None,
         }
     }
 
@@ -102,7 +105,7 @@ impl Error {
             Error::Ftps(err) => err.detail(),
             Error::Sftp(err) => err.detail(),
             Error::Roots(text) => Some(text.clone()),
-            Error::Internal => None,
+            Error::Internal | Error::Failing => None,
         }
     }
 }
@@ -113,7 +116,7 @@ impl fmt::Display for Error {
         match self {
             Error::Ftps(err) => err.fmt(f),
             Error::Sftp(err) => err.fmt(f),
-            Error::Roots(_) | Error::Internal => f.write_str(self.reason()),
+            Error::Roots(_) | Error::Internal | Error::Failing => f.write_str(self.reason()),
         }
     }
 }

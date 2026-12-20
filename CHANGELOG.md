@@ -24,3 +24,5 @@ All notable changes to XSpace are recorded here. The format follows
 - When an agency won't delete a partial file, the upload carries on and holds that file for you to check.
 - A transfer to Adobe Stock or Vecteezy that breaks off is held for you to check, not sent again, unless its partial
   file was found and removed.
+- Upload stops sending to an agency after three files in a row fail there, and a file the server refuses no longer
+  costs a new login.

@@ -36,6 +36,8 @@ use crate::{
 use pace::Reference;
 
 const ATTEMPTS: u8 = 3;
+/// Files in a row that can fail at one agency before it gets no more.
+const FAILURES: u8 = 3;
 
 fn backoff(attempt: u8) -> Duration {
     Duration::from_secs(1 << (attempt - 1))
@@ -152,6 +154,11 @@ impl Failure {
             Self::Unconfirmed => "unconfirmed",
             Self::Cleanup(_) => "cleanup",
         }
+    }
+
+    /// About this file only, so the next file can still go.
+    fn file_specific(&self) -> bool {
+        matches!(self, Self::Source(_) | Self::Changed | Self::Exists)
     }
 
     fn retryable(&self) -> bool {
@@ -307,6 +314,7 @@ pub(crate) fn start_recorded(
                         queue: Mutex::new(Queue {
                             todo,
                             reference: Reference::default(),
+                            failures: 0,
                         }),
                     });
                     agencies.spawn(job.run(stop.clone()));
@@ -351,6 +359,8 @@ fn valid(files: &[File], destinations: &[Destination]) -> bool {
 struct Queue {
     todo: Vec<usize>,
     reference: Reference,
+    /// Files that failed in a row, not counting those about the file itself.
+    failures: u8,
 }
 
 struct Recorder {
@@ -438,6 +448,18 @@ impl Job {
         error
     }
 
+    /// Files failing one after another mean the agency, or the way there,
+    /// fails them all. Each would cost a login or an aborted upload.
+    fn tally(&self, outcome: &Outcome) -> bool {
+        let mut queue = self.queue.lock().unwrap();
+        match outcome {
+            Outcome::Sent { .. } => queue.failures = 0,
+            Outcome::Failed(error) if !error.file_specific() => queue.failures += 1,
+            _ => (),
+        }
+        queue.failures >= FAILURES
+    }
+
     fn block(&self, error: Arc<check::Error>) {
         let mut queue = self.queue.lock().unwrap();
         if !queue.todo.is_empty() {
@@ -493,11 +515,15 @@ impl Job {
                 }
                 _ => None,
             };
+            let failing = self.tally(&outcome);
             item.checkpoint(Status::from(&outcome)).await;
             item.report(State::Done {
                 outcome,
                 took: started.elapsed(),
             });
+            if failing {
+                self.block(Arc::new(check::Error::Failing));
+            }
             if retire.is_some() {
                 return retire;
             }

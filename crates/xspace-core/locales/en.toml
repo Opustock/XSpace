@@ -295,3 +295,4 @@
 "net.reason.unconfirmed" = "the file went out whole, but the server didn't confirm it"
 "net.reason.roots" = "the system's root certificates couldn't be loaded"
 "net.reason.internal" = "something went wrong inside XSpace"
+"net.reason.failing" = "3 files in a row failed, so the rest weren't sent"
