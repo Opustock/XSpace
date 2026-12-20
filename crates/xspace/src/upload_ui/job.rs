@@ -78,7 +78,12 @@ impl UploadWizard {
             // Its thread panicked, and the crash report has the rest.
             Err(RecvTimeoutError::Disconnected) => {
                 self.job = None;
-                self.notice = Some((Tone::Fail, ctx.msgs.get("upload.ui.read_failed").into()));
+                let text = ctx.msgs.get("upload.ui.read_failed");
+                // The summary has no room for a notice.
+                if self.screen == Screen::Summary {
+                    return Step::print(vec![out(Tone::Fail, text)]);
+                }
+                self.notice = Some((Tone::Fail, text.into()));
                 Step::stay()
             }
         }

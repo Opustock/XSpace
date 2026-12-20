@@ -1017,6 +1017,14 @@ mod tests {
             shown.contains("Reading the files stopped: something went wrong inside XSpace."),
             "{shown}"
         );
+        w.screen = Screen::Summary;
+        let step = w.start(&ctx, None, || panic!("lost"));
+        assert!(
+            step.print
+                .iter()
+                .any(|l| l.text.contains("Reading the files stopped")),
+            "printed, since the summary has no notice"
+        );
     }
 
     #[test]
