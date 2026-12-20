@@ -461,6 +461,81 @@ async fn a_name_taken_after_the_first_attempt_is_held_not_called_existing() {
 }
 
 #[tokio::test]
+async fn a_success_resets_the_count_of_files_failed_in_a_row() {
+    let batch = Batch::new(&[
+        ("a.mp4", 50),
+        ("b.mp4", 40),
+        ("c.mp4", 30),
+        ("d.mp4", 20),
+        ("e.mp4", 10),
+    ]);
+    let (ca, server) = ftps_server(Behavior {
+        refuse_store: Some(553),
+        store_ok: &["/video/c.mp4"],
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(
+        results(&events),
+        [
+            ("dreamstime", 0, 1, "refused"),
+            ("dreamstime", 1, 1, "refused"),
+            ("dreamstime", 2, 1, "sent"),
+            ("dreamstime", 3, 1, "refused"),
+            ("dreamstime", 4, 1, "refused")
+        ]
+    );
+    assert!(!events.iter().any(|e| matches!(e, Event::Blocked { .. })));
+}
+
+#[tokio::test]
+async fn stopping_now_does_not_count_against_the_agency() {
+    let batch = Batch::new(&[
+        ("a.mp4", 4 << 20),
+        ("b.mp4", 4 << 20),
+        ("c.mp4", 4 << 20),
+        ("d.mp4", 4 << 20),
+    ]);
+    let server = SftpServer::start(SftpBehavior {
+        write_pause: Some(Duration::from_millis(100)),
+        hide_partial: true,
+        ..SftpBehavior::default()
+    })
+    .await;
+    let mut options = Options {
+        connections: 3,
+        ..Options::default()
+    };
+    options.sftp.requests = 1;
+    let run = batch.ssh(server.port, options);
+    let sending = std::cell::RefCell::new(HashSet::new());
+    let mut events = until(&run, |e| {
+        if let Event::File {
+            index,
+            state: State::Progress { bytes, .. },
+            ..
+        } = e
+            && *bytes > 0
+        {
+            sending.borrow_mut().insert(*index);
+        }
+        sending.borrow().len() == 3
+    })
+    .await;
+    run.stop(Stop::Now);
+    events.extend(finish(&run).await);
+    assert!(!events.iter().any(|e| matches!(e, Event::Blocked { .. })));
+    // AWS may store the cut parts later, so they are held, not stopped.
+    let results = results(&events);
+    assert_eq!(
+        results.iter().filter(|r| r.3 == "cleanup").count(),
+        3,
+        "{results:?}"
+    );
+}
+
+#[tokio::test]
 async fn files_already_at_the_agency_are_not_failures_of_the_agency() {
     let batch = Batch::new(&[("a.mp4", 40), ("b.mp4", 30), ("c.mp4", 20), ("d.mp4", 10)]);
     let server = SftpServer::start(SftpBehavior::default()).await;

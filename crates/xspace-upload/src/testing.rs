@@ -168,6 +168,8 @@ pub(crate) struct Behavior {
     pub refuse_overwrite: bool,
     /// Answers every STOR with this code.
     pub refuse_store: Option<u16>,
+    /// Names STOR still takes when refuse_store is set.
+    pub store_ok: &'static [&'static str],
     /// Leaves an empty file behind a refused STOR, as a server that creates
     /// the file first would.
     pub empty_on_refusal: bool,
@@ -218,6 +220,7 @@ impl Default for Behavior {
             epsv: true,
             refuse_overwrite: false,
             refuse_store: None,
+            store_ok: &[],
             empty_on_refusal: false,
             size_pause: None,
             read_pause: None,
@@ -434,7 +437,9 @@ impl Session {
             tokio::time::sleep(Duration::from_millis(100)).await;
             return Ok(Some("550 Overwrite permission denied".to_owned()));
         }
-        if let Some(code) = self.behavior.refuse_store {
+        if let Some(code) = self.behavior.refuse_store
+            && !self.behavior.store_ok.contains(&name)
+        {
             if self.behavior.empty_on_refusal {
                 self.state().files.insert(name.to_owned(), Vec::new());
             }
@@ -864,7 +869,13 @@ impl Drop for Files {
                 Open::Folder { .. } => None,
             })
             .collect();
-        self.state().partial.extend(names);
+        let mut state = self.state();
+        if self.behavior.hide_partial {
+            for name in &names {
+                state.files.remove(name);
+            }
+        }
+        state.partial.extend(names);
     }
 }
 

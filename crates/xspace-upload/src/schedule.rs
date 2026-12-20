@@ -40,7 +40,8 @@ use crate::{
 use pace::Reference;
 
 const ATTEMPTS: u8 = 3;
-/// Files in a row that can fail at one agency before it gets no more.
+/// Files in a row that can fail at one agency before it gets no more. The
+/// "failing" messages say three.
 const FAILURES: u8 = 3;
 
 fn backoff(attempt: u8) -> Duration {
@@ -169,7 +170,16 @@ impl Failure {
 
     /// About this file only, so the next file can still go.
     fn file_specific(&self) -> bool {
-        matches!(self, Self::Source(_) | Self::Changed | Self::Exists)
+        match self {
+            Self::Source(_) | Self::Changed | Self::Exists => true,
+            // The file changed, or couldn't be read, while it was being sent.
+            Self::Connection(error) => matches!(
+                error.as_ref(),
+                check::Error::Ftps(ftps::Error::Source(_) | ftps::Error::Changed)
+                    | check::Error::Sftp(sftp::Error::Source(_) | sftp::Error::Changed)
+            ),
+            _ => false,
+        }
     }
 
     fn retryable(&self) -> bool {
@@ -460,15 +470,23 @@ impl Job {
     }
 
     /// Files failing one after another mean the agency, or the way there,
-    /// fails them all. Each would cost a login or an aborted upload.
+    /// fails them all. Each would cost a login or an aborted upload. True
+    /// when this outcome stops the agency: the queue is cleared under the
+    /// same lock, so no other worker starts a file in between.
     fn tally(&self, outcome: &Outcome) -> bool {
         let mut queue = self.queue.lock().unwrap();
         match outcome {
             Outcome::Sent { .. } => queue.failures = 0,
-            Outcome::Failed(error) if !error.file_specific() => queue.failures += 1,
+            Outcome::Failed(error) if !error.file_specific() => {
+                queue.failures = queue.failures.saturating_add(1);
+            }
             _ => (),
         }
-        queue.failures >= FAILURES
+        if queue.failures < FAILURES || queue.todo.is_empty() {
+            return false;
+        }
+        queue.todo.clear();
+        true
     }
 
     fn block(&self, error: Arc<check::Error>) {
@@ -527,7 +545,8 @@ impl Job {
                 }
                 _ => None,
             };
-            let failing = self.tally(&outcome);
+            // After a stop, files go unsent for the user's reason, not the agency's.
+            let failing = stop.borrow().is_none() && self.tally(&outcome);
             item.checkpoint(Status::from(&outcome)).await;
             item.report(State::Done {
                 outcome,
@@ -535,7 +554,10 @@ impl Job {
                 trickled: item.trickled.load(Relaxed),
             });
             if failing {
-                self.block(Arc::new(check::Error::Failing));
+                self.emit(Event::Blocked {
+                    agency: self.agency.id,
+                    error: Arc::new(check::Error::Failing),
+                });
             }
             if retire.is_some() {
                 return retire;
