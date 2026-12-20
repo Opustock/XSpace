@@ -113,15 +113,6 @@ jobs:
       - name: Smoke test
         run: scripts/release.sh smoke "out/bin-$TARGET/$EXE" "$TARGET" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Measure the loopback upload rate
-        if: inputs.measure && matrix.target == 'x86_64-unknown-linux-musl'
-        run: |
-          for target in x86_64-unknown-linux-musl x86_64-unknown-linux-gnu; do
-            cargo test --release --locked --target "$target" -p xspace-upload --lib \
-              -- --ignored --nocapture --exact schedule::tests::loopback_rate | tee "$RUNNER_TEMP/rate"
-            grep '^loopback_rate' "$RUNNER_TEMP/rate" | sed "s/^/- $target: /" >> "$GITHUB_STEP_SUMMARY"
-          done
-
       # The artifact holds bin-<target>/<exe>, so every target keeps its own folder when they're downloaded together.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -129,6 +120,18 @@ jobs:
           path: out/
           retention-days: 1
           if-no-files-found: error
+
+      # After the upload, so a measurement that fails or runs long holds up nothing else.
+      - name: Measure the loopback upload rate
+        if: inputs.measure && matrix.target == 'x86_64-unknown-linux-musl'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          for target in x86_64-unknown-linux-musl x86_64-unknown-linux-gnu; do
+            cargo test --release --locked --target "$target" -p xspace-upload --lib \
+              -- --ignored --nocapture --exact schedule::tests::loopback_rate | tee "$RUNNER_TEMP/rate"
+            grep '^loopback_rate' "$RUNNER_TEMP/rate" | sed "s/^/- $target: /" >> "$GITHUB_STEP_SUMMARY"
+          done
 
   package:
     name: Pack the archives
