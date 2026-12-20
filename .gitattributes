@@ -1,0 +1,6 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+# Git on Windows checks text out with CRLF line endings, which bash can't run. The release workflow runs these there.
+*.sh text eol=lf
