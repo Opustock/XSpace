@@ -622,8 +622,10 @@ fn preview_cancel_invalid_source_and_missing_account_do_not_open_passwords() {
     req.sources.push(t.0.join("absent"));
     assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
     req.sources.pop();
-    ctx.config.upload.as_mut().unwrap().connections = Some(0);
-    assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
+    for connections in [0, 9] {
+        ctx.config.upload.as_mut().unwrap().connections = Some(connections);
+        assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
+    }
     assert!(!paths::uploads_dir(&t.0).exists());
 }
 

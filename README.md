@@ -76,7 +76,7 @@ finish, and 2 for a wrong folder, agency or account.
 
 `XSPACE_CONFIG_DIR` sets another folder. It holds:
 - `config.toml`. Use `/settings` and `/accounts`, or edit it. Under `[upload]`, `connections` is the number of files
-  sent at a time per agency (4), and `restart_slow = true` restarts transfers that slow to a trickle.
+  sent at a time per agency (4, at most 8), and `restart_slow = true` restarts transfers that slow to a trickle.
 - `logs/`: one file per month, kept for a year, with counts, sizes, times and reason codes only. File names, paths,
   usernames and passwords never go into them.
 - `uploads/`: the file names and their status at each agency, readable only by you.

@@ -97,7 +97,7 @@
 "upload.caution.long_name" = "{files} dengan nama lebih dari {max} karakter, yang tidak bisa dicocokkan CSV metadata {agency}"
 "upload.more" = "dan {count} lagi"
 "upload.dry_run" = "Tidak ada yang dikirim: ini hanya pratinjau."
-"upload.connections" = "Di [upload], isi connections dengan angka lebih dari nol."
+"upload.connections" = "Di [upload], isi connections dengan angka 1 sampai {max}."
 "upload.account_changed" = "Akun {agency} berubah. Buka ulang XSpace dan periksa akunnya sebelum mengirim."
 "upload.store_hint" = "Di Linux, jalankan Secret Service seperti GNOME Keyring atau KWallet, atau masukkan password di /accounts untuk sesi ini saja."
 "upload.no_account" = "Akun {agency} belum ada. Tambahkan lewat /accounts atau xspace accounts add {id}."

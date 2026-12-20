@@ -97,7 +97,7 @@
 "upload.caution.long_name" = "{files} with names longer than {max} characters, which {agency}'s metadata CSV can't match"
 "upload.more" = "and {count} more"
 "upload.dry_run" = "Nothing was sent: this was a preview."
-"upload.connections" = "In [upload], set connections to a positive number."
+"upload.connections" = "In [upload], set connections to a number from 1 to {max}."
 "upload.account_changed" = "The {agency} account changed. Restart XSpace and check it before sending."
 "upload.store_hint" = "On Linux, start a Secret Service such as GNOME Keyring or KWallet, or enter the password in /accounts for this session only."
 "upload.no_account" = "No {agency} account. Add one with /accounts or xspace accounts add {id}."

@@ -20,7 +20,8 @@ All notable changes to XSpace are recorded here. The format follows
 - `/upload` remembers each folder's agencies and lets you review or discard unfinished uploads.
 - `xspace upload` skips files sent in an unfinished upload unless you add `--all`.
 - `/upload` sends files, shows progress by agency and lets you stop, resume or retry failed files.
-- Each agency gets up to four files at a time, largest first; `connections` under `[upload]` changes the number.
+- Each agency gets up to four files at a time, largest first; `connections` under `[upload]` changes the number,
+  up to eight.
 - A finished upload is remembered for 30 days, and sending the same files again shows when they went.
 - `xspace upload` asks before sending and only previews without a terminal unless you pass `--yes`.
 - When an agency won't delete a partial file, the upload carries on and holds that file for you to check.

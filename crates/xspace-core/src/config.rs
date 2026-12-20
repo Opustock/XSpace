@@ -85,7 +85,7 @@ const HEADER: &str = "\
 # language: auto (follow the system), en or id.
 # [accounts.<agency>]: username, and host and port when they differ from XSpace's.
 # Passwords are never kept here: they're in the system's credential store.
-# [upload]: connections per agency (default 4), and restart_slow = true to restart
+# [upload]: connections per agency (default 4, at most 8), and restart_slow = true to restart
 # transfers that slow to a trickle (off by default).
 
 ";

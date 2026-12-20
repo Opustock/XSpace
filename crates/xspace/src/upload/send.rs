@@ -18,7 +18,7 @@ use xspace_upload::{
     agency::Agency,
     check::{Target, Trust},
     record::{Plan, Reserved, RunId},
-    schedule::{Event, Failure, Options, Outcome, Running, State, Stop},
+    schedule::{Event, Failure, MAX_CONNECTIONS, Options, Outcome, Running, State, Stop},
 };
 
 use crate::{
@@ -70,8 +70,10 @@ pub fn prepare(ctx: &Ctx, plan: &Plan) -> Result<Ready, (Output, u8)> {
     };
     let mut options = Options::default();
     if let Some(n) = ctx.config.upload.as_ref().and_then(|u| u.connections) {
-        if n == 0 {
-            return Err((vec![out(Tone::Fail, m.get("upload.connections"))], 2));
+        if !(1..=MAX_CONNECTIONS).contains(&n) {
+            let max = MAX_CONNECTIONS.to_string();
+            let text = m.fmt("upload.connections", &[("max", &max)]);
+            return Err((vec![out(Tone::Fail, text)], 2));
         }
         options.connections = n;
     }

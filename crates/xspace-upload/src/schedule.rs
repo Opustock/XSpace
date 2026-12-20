@@ -54,6 +54,10 @@ pub struct Destination {
     pub target: Target,
 }
 
+/// The most connections one agency gets. Agencies can suspend an account that
+/// opens many at once, and real batches have only been measured at 4.
+pub const MAX_CONNECTIONS: usize = 8;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// For each agency, not shared between them.
@@ -294,7 +298,7 @@ pub(crate) fn start_recorded(
     options: Options,
     session: Option<Session>,
 ) -> io::Result<Running> {
-    if options.connections == 0 || !valid(&files, &destinations) {
+    if !(1..=MAX_CONNECTIONS).contains(&options.connections) || !valid(&files, &destinations) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let reservation = Reservation::take(&destinations)?;

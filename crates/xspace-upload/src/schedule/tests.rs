@@ -65,6 +65,27 @@ impl Batch {
     }
 }
 
+#[test]
+fn connections_outside_one_to_the_most_are_refused() {
+    let batch = Batch::new(&[("one.mp4", 3)]);
+    for connections in [0, MAX_CONNECTIONS + 1] {
+        let started = start(
+            Arc::new(trust(&batch.dir, None)),
+            batch.files.clone(),
+            vec![batch.dest("adobe", 1)],
+            Options {
+                connections,
+                ..Options::default()
+            },
+        );
+        assert_eq!(
+            started.err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput),
+            "{connections}"
+        );
+    }
+}
+
 fn serial() -> Options {
     Options {
         connections: 1,
