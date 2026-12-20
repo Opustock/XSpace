@@ -435,6 +435,32 @@ async fn an_ineffective_delete_blocks_the_retry_even_after_a_250() {
 }
 
 #[tokio::test]
+async fn a_refused_delete_holds_the_file_and_the_worker_goes_on() {
+    let batch = Batch::new(&[("a.mp4", 256 << 10), ("b.mp4", 128 << 10)]);
+    let (ca, server) = ftps_server(Behavior {
+        cut_after: Some(16_384),
+        faults: Some(1),
+        ignore_delete: Some(450),
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(
+        results(&events),
+        [
+            ("dreamstime", 0, 1, "cleanup"),
+            ("dreamstime", 1, 1, "sent")
+        ]
+    );
+    assert!(!events.iter().any(|e| matches!(e, Event::Blocked { .. })));
+    let state = server.state();
+    // The connection that tried the delete took the next file.
+    assert_eq!(state.commands.iter().filter(|c| *c == "PASS").count(), 2);
+    assert!(state.files["/video/a.mp4"].len() < 256 << 10);
+    assert_eq!(state.files["/video/b.mp4"], vec![2; 128 << 10]);
+}
+
+#[tokio::test]
 async fn a_busy_server_can_recover_on_login_and_during_cleanup() {
     let batch = Batch::new(&[("a.mp4", 256 << 10)]);
     let (ca, server) = ftps_server(Behavior {

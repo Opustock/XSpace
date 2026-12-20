@@ -294,7 +294,13 @@ impl Item<'_> {
                     sleep(SETTLE).await;
                     seen = fresh.size(name).await?;
                     if seen == Some(n) {
-                        let deleted = fresh.delete(name).await?;
+                        // Shutterstock refuses some deletes with 450. The
+                        // partial stays, but the connection can go on.
+                        let deleted = match fresh.delete(name).await {
+                            Err(Error::Ftps(ftps::Error::Refused(_)))
+                            | Err(Error::Sftp(sftp::Error::Refused(_))) => false,
+                            result => result?,
+                        };
                         if fresh.size(name).await?.is_some() || !deleted {
                             break Remote::Unsafe;
                         }
