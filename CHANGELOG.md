@@ -18,13 +18,14 @@ All notable changes to XSpace are recorded here. The format follows
   without changing anything.
 - Upload skips symbolic links even when you select the link itself.
 - `/upload` remembers each folder's agencies and lets you review or discard unfinished uploads.
-- `xspace upload --dry-run` skips files sent in an unfinished upload unless you add `--all`.
+- `xspace upload` skips files sent in an unfinished upload unless you add `--all`.
 - `/upload` sends files, shows progress by agency and lets you stop, resume or retry failed files.
+- Each agency gets up to four files at a time, largest first; `connections` under `[upload]` changes the number.
+- A finished upload is remembered for 30 days, and sending the same files again shows when they went.
 - `xspace upload` asks before sending and only previews without a terminal unless you pass `--yes`.
 - When an agency won't delete a partial file, the upload carries on and holds that file for you to check.
 - A transfer to Adobe Stock or Vecteezy that breaks off is held for you to check, not sent again, unless its partial
   file was found and removed.
-- Upload stops sending to an agency after three files in a row fail there, and a file the server refuses no longer
-  costs a new login.
+- Upload stops sending to an agency after three files in a row fail there.
 - Slow transfers are marked as slow but not restarted, unless `restart_slow = true` is set under `[upload]` in the
   settings file.
