@@ -6,7 +6,8 @@ name: CI
 
 # Every push and pull request runs the scan, rustfmt, clippy and the tests in one Linux job, since each job is
 # billed in whole minutes and a Linux minute costs a tenth of a macOS one. macOS and Windows run only when started
-# by hand (gh workflow run CI --ref main), before a release or when asked. A weekly run scans the whole history.
+# by hand (gh workflow run CI --ref main), before a release or when asked. A weekly run scans the whole history and
+# checks the dependencies for advisories and licenses.
 on:
   push:
     branches: [main]
@@ -90,6 +91,31 @@ jobs:
       - name: Test
         if: github.event_name != 'schedule'
         run: cargo test --workspace --locked
+
+  dependencies:
+    name: Advisories and licenses
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Install cargo-deny
+        env:
+          # Read-only, for downloading through GitHub's API if github.com's release link fails.
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-install-tool.sh cargo-deny
+
+      # Fails on an advisory against a dependency, a yanked crate, or a license deny.toml doesn't allow.
+      - name: Check the dependencies
+        run: cargo deny --locked check advisories licenses
 
   other-systems:
     name: Test on ${{ matrix.os }}

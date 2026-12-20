@@ -1,0 +1,28 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# cargo-deny's settings for the weekly check of advisories and licenses in .github/workflows/ci.yml.
+
+[graph]
+# The release targets.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
+exclude-dev = true
+
+[advisories]
+# A vulnerability always fails the check, and so does a yanked crate. An unmaintained or unsound crate fails it only
+# when XSpace depends on it directly: one further down can't be replaced from here.
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "workspace"
+
+[licenses]
+# The licenses about.toml accepts: change both together.
+allow = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Zlib", "Unicode-3.0", "MPL-2.0"]
+# XSpace's own crates.
+private = { ignore = true }
