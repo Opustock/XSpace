@@ -86,6 +86,20 @@ fn the_language_setting_is_saved() {
 }
 
 #[test]
+fn the_update_check_can_be_turned_off() {
+    let t = TempDir::new();
+    assert!(stdout(&xspace(&t.0, &["settings"])).contains("update = on"));
+    let o = xspace(&t.0, &["settings", "update", "off"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    let file = fs::read_to_string(t.0.join("config.toml")).unwrap();
+    assert!(file.contains("[update]\ncheck = false"), "{file}");
+    assert!(stdout(&xspace(&t.0, &["doctor"])).contains("Updates: the daily check is off."));
+    let o = xspace(&t.0, &["settings", "update", "maybe"]);
+    assert!(!o.status.success());
+    assert!(stdout(&o).contains("Choose on or off"), "{}", stdout(&o));
+}
+
+#[test]
 fn a_settings_file_that_cant_be_read_isnt_overwritten() {
     let t = TempDir::new();
     let broken = "[accounts.dreamstime]\nusername = 12345\n";

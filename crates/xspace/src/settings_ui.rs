@@ -13,6 +13,10 @@ use crate::{
     ui::{Item, Menu, Pick, Step, Styles, View},
 };
 
+/// The rows of the list.
+const LANGUAGE: usize = 0;
+const UPDATE: usize = 1;
+
 const LANGUAGES: [LanguageSetting; 3] = [
     LanguageSetting::Auto,
     LanguageSetting::En,
@@ -50,10 +54,22 @@ impl SettingsPanel {
             };
         }
         match self.menu.on_key(key) {
-            Pick::Chose(_) => {
+            Pick::Chose(UPDATE) => {
+                let value = if ctx.config.update_check() {
+                    "off"
+                } else {
+                    "on"
+                };
+                let (out, _) = commands::settings(ctx, &["update".into(), value.into()]);
+                self.menu = main_menu(ctx);
+                self.menu.selected = UPDATE;
+                Step::print(out)
+            }
+            Pick::Chose(LANGUAGE) => {
                 self.choosing = Some(language_menu(ctx));
                 Step::stay()
             }
+            Pick::Chose(_) => Step::stay(),
             Pick::Back => Step::close(),
             Pick::None => Step::stay(),
         }
@@ -97,9 +113,18 @@ fn meaning(ctx: &Ctx, setting: LanguageSetting) -> String {
 }
 
 fn main_menu(ctx: &Ctx) -> Menu {
+    let m = &ctx.msgs;
     let language =
-        Item::new(ctx.msgs.get("settings.ui.language")).detail(meaning(ctx, ctx.config.language));
-    Menu::new(vec![language], false)
+        Item::new(m.get("settings.ui.language")).detail(meaning(ctx, ctx.config.language));
+    let state = if ctx.config.update_check() {
+        m.get("settings.ui.on")
+    } else {
+        m.get("settings.ui.off")
+    };
+    let update = Item::new(m.get("settings.ui.update")).detail(state);
+    let menu = Menu::new(vec![language, update], false);
+    debug_assert_eq!(menu.items.len(), 2, "LANGUAGE and UPDATE");
+    menu
 }
 
 fn language_menu(ctx: &Ctx) -> Menu {
@@ -156,6 +181,32 @@ mod tests {
             "{text}"
         );
         assert!(panel.on_key(&mut ctx, key(KeyCode::Esc)).close);
+    }
+
+    #[test]
+    fn the_update_check_turns_off_and_on_with_enter() {
+        let t = TempDir::new();
+        let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
+        let mut panel = SettingsPanel::new(&ctx);
+        let s = Styles::new(false);
+        let row = |panel: &SettingsPanel, ctx: &Ctx| {
+            let text = text_of(&panel.view(ctx, &s).body);
+            let row = text.lines().find(|l| l.contains("Check for updates"));
+            row.unwrap().to_owned()
+        };
+        assert!(row(&panel, &ctx).ends_with(" On"));
+        panel.on_key(&mut ctx, key(KeyCode::Down));
+        let step = panel.on_key(&mut ctx, key(KeyCode::Enter));
+        assert_eq!(
+            step.print[0].text,
+            "The shell won't ask GitHub for newer versions."
+        );
+        assert!(!config::load(&t.0).0.update_check());
+        let off = row(&panel, &ctx);
+        assert!(off.starts_with("› ") && off.ends_with(" Off"), "{off}");
+        panel.on_key(&mut ctx, key(KeyCode::Enter));
+        assert!(config::load(&t.0).0.update_check());
+        assert_eq!(config::load(&t.0).0.language, LanguageSetting::Auto);
     }
 
     #[test]

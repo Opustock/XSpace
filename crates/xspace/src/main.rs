@@ -49,7 +49,7 @@ enum Command {
     About,
     /// Check that XSpace can run here
     Doctor,
-    /// Show the settings, or change one: xspace settings language auto|en|id
+    /// Show the settings, or change one: xspace settings language auto|en|id, or update on|off
     Settings { args: Vec<String> },
     /// List the agency accounts, or add, remove or try one
     Accounts {

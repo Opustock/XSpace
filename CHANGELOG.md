@@ -32,5 +32,5 @@ All notable changes to XSpace are recorded here. The format follows
   settings file.
 - A long list of folders in `/upload` scrolls, and the agencies' names stay in sight.
 - `/upload` keeps responding while it reads a large folder, and Esc cancels adding one that takes too long.
-- The shell says when a newer version is out and how to update, asking GitHub at most once a day; `check = false`
-  under `[update]` in the settings file turns this off.
+- The shell says when a newer version is out and how to update, asking GitHub at most once a day; `/settings` turns
+  this off.

@@ -10,7 +10,7 @@ use std::{fs, io, path::Path};
 use serde_json::json;
 use xspace_core::{
     COPYRIGHT, LICENSE_URL, NOTICE_URL, TRADEMARKS_URL, VERSION,
-    config::{self, LanguageSetting, LoadStatus},
+    config::{self, Config, LanguageSetting, LoadStatus, Update},
     credentials::{self, StoreState},
     i18n::Lang,
     paths,
@@ -335,13 +335,17 @@ pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
     (o, problems)
 }
 
-/// `/settings`, `/settings language id`. Returns what to show and whether it went as asked.
+/// `/settings`, `/settings language id`, `/settings update off`. Returns what
+/// to show and whether it went as asked.
 pub fn settings(ctx: &mut Ctx, args: &[String]) -> (Output, bool) {
+    let is = |key: &String, name: &str| key.eq_ignore_ascii_case(name);
+    let known = |key: &String| is(key, "language") || is(key, "update");
     match args {
         [] => (show_settings(ctx), true),
-        [key] if key.eq_ignore_ascii_case("language") => (show_settings(ctx), true),
-        [key, value] if key.eq_ignore_ascii_case("language") => set_language(ctx, value),
-        [key, ..] if !key.eq_ignore_ascii_case("language") => (
+        [key] if known(key) => (show_settings(ctx), true),
+        [key, value] if is(key, "language") => set_language(ctx, value),
+        [key, value] if is(key, "update") => set_update(ctx, value),
+        [key, ..] if !known(key) => (
             vec![out(
                 Tone::Warn,
                 ctx.msgs.fmt("settings.unknown_key", &[("key", key)]),
@@ -372,6 +376,20 @@ fn show_settings(ctx: &Ctx) -> Output {
                 &[("value", saved.as_str()), ("meaning", &meaning)],
             ),
         ),
+        out(
+            Tone::Plain,
+            if ctx.config.update_check() {
+                m.fmt(
+                    "settings.update",
+                    &[("value", "on"), ("meaning", m.get("settings.update_on"))],
+                )
+            } else {
+                m.fmt(
+                    "settings.update",
+                    &[("value", "off"), ("meaning", m.get("settings.update_off"))],
+                )
+            },
+        ),
         out(Tone::Dim, m.get("settings.usage")),
     ];
     if let Some(lang) = ctx.lang_override {
@@ -393,26 +411,9 @@ fn set_language(ctx: &mut Ctx, value: &str) -> (Output, bool) {
             false,
         );
     };
-    let Some(dir) = ctx.dir.clone() else {
-        return (
-            vec![out(Tone::Fail, ctx.msgs.get("settings.no_folder"))],
-            false,
-        );
-    };
-    let failed = |text: String| (vec![out(Tone::Fail, text)], false);
-    match config::update(&dir, |c| c.language = setting) {
-        Ok(written) => ctx.config = written,
-        Err(config::UpdateError::Unreadable(reason)) => {
-            return failed(ctx.msgs.fmt("settings.unreadable", &[("error", &reason)]));
-        }
-        Err(config::UpdateError::Write(e)) => {
-            return failed(
-                ctx.msgs
-                    .fmt("settings.save_failed", &[("error", &e.to_string())]),
-            );
-        }
+    if let Err(failed) = save(ctx, |c| c.language = setting) {
+        return failed;
     }
-    ctx.config_status = LoadStatus::Loaded;
     ctx.refresh_language();
     let name = ctx.lang_name(Lang::resolve(setting, ctx.locale.as_deref()));
     let mut o = vec![out(
@@ -427,6 +428,51 @@ fn set_language(ctx: &mut Ctx, value: &str) -> (Output, bool) {
         ));
     }
     (o, true)
+}
+
+fn set_update(ctx: &mut Ctx, value: &str) -> (Output, bool) {
+    let check = match value.to_ascii_lowercase().as_str() {
+        "on" => true,
+        "off" => false,
+        _ => {
+            let text = ctx.msgs.fmt("settings.bad_update", &[("value", value)]);
+            return (vec![out(Tone::Warn, text)], false);
+        }
+    };
+    if let Err(failed) = save(ctx, |c| c.update = Some(Update { check: Some(check) })) {
+        return failed;
+    }
+    let said = if check {
+        "settings.saved_update_on"
+    } else {
+        "settings.saved_update_off"
+    };
+    (vec![out(Tone::Ok, ctx.msgs.get(said))], true)
+}
+
+/// Writes one change into the settings file, keeping the rest of it.
+fn save(ctx: &mut Ctx, change: impl FnOnce(&mut Config)) -> Result<(), (Output, bool)> {
+    let Some(dir) = ctx.dir.clone() else {
+        return Err((
+            vec![out(Tone::Fail, ctx.msgs.get("settings.no_folder"))],
+            false,
+        ));
+    };
+    let failed = |text: String| Err((vec![out(Tone::Fail, text)], false));
+    match config::update(&dir, change) {
+        Ok(written) => ctx.config = written,
+        Err(config::UpdateError::Unreadable(reason)) => {
+            return failed(ctx.msgs.fmt("settings.unreadable", &[("error", &reason)]));
+        }
+        Err(config::UpdateError::Write(e)) => {
+            return failed(
+                ctx.msgs
+                    .fmt("settings.save_failed", &[("error", &e.to_string())]),
+            );
+        }
+    }
+    ctx.config_status = LoadStatus::Loaded;
+    Ok(())
 }
 
 #[cfg(test)]
