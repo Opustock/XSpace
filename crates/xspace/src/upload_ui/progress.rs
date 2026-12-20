@@ -25,24 +25,36 @@ impl UploadWizard {
                 self.screen = Screen::Sending;
             }
             Err(why) => {
+                let mut lines = vec![out(Tone::Fail, why)];
                 // A changed reservation needs a new review, never an automatic retry.
                 if self.task.is_some() {
                     self.screen = Screen::Summary;
-                } else if !new || self.check_new(ctx).is_err() {
+                } else if new {
+                    self.screen = Screen::Targets;
+                    lines.extend(self.check_new(ctx).print);
+                } else {
                     *self = Self::new(ctx, "");
                 }
-                return Step::print(vec![out(Tone::Fail, why)]);
+                return Step::print(lines);
             }
         }
         Step::stay()
     }
 
     pub fn busy(&self) -> bool {
+        self.sending() || self.job.is_some()
+    }
+
+    /// Ctrl+C asks whether to stop, as Esc does, and never just leaves.
+    pub fn sending(&self) -> bool {
         matches!(self.screen, Screen::Sending | Screen::Stop)
     }
 
     pub fn tick(&mut self, ctx: &Ctx) -> Step {
-        if !self.busy() {
+        if self.job.is_some() {
+            return self.finish(ctx, Duration::ZERO);
+        }
+        if !self.sending() {
             return Step::stay();
         }
         let task = self.task.as_mut().unwrap();
@@ -77,15 +89,21 @@ impl UploadWizard {
             Screen::Summary => match self.menu.on_key(key) {
                 Pick::Chose(0) => {
                     let records = Records::new(ctx.dir.as_deref().unwrap());
-                    match records.retry(task.run, &task.batch.retry) {
-                        Ok(plan) => self.show_review(ctx, plan),
-                        Err(e) => {
-                            return Step::print(vec![out(
+                    let (run, failed) = (task.run, task.batch.retry.clone());
+                    // The summary has no room for a notice, so an error is printed.
+                    return self.start(ctx, None, move || {
+                        let plan = records.retry(run, &failed);
+                        Box::new(move |w: &mut UploadWizard, ctx: &Ctx| match plan {
+                            Ok(plan) => {
+                                w.show_review(ctx, plan);
+                                Step::stay()
+                            }
+                            Err(e) => Step::print(vec![out(
                                 Tone::Fail,
                                 upload::record_error(&ctx.msgs, &e),
-                            )]);
-                        }
-                    }
+                            )]),
+                        })
+                    });
                 }
                 Pick::Chose(1) => return Step::print(task.batch.problems.clone()),
                 Pick::Chose(2) | Pick::Back => return Step::close(),

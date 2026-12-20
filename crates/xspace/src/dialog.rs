@@ -35,7 +35,7 @@ impl Dialog {
         // dialog waits on is stopped first, as Esc stops it, so it's told.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             if let Dialog::Upload(wizard) = self
-                && wizard.busy()
+                && wizard.sending()
             {
                 return wizard.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             }

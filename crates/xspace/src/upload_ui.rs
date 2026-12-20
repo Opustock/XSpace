@@ -5,6 +5,7 @@
 //! `/upload` in the shell, from choosing sources to the last agency's result.
 
 mod history;
+mod job;
 mod progress;
 #[cfg(test)]
 mod send_tests;
@@ -77,6 +78,11 @@ pub struct UploadWizard {
     notice: Option<(Tone, String)>,
     grid: Option<Grid>,
     review: Menu,
+    /// Reading folders or records: the box waits on it, and keys wait too.
+    job: Option<job::Job>,
+    /// Holds the next job back until something is sent or the sender is dropped.
+    #[cfg(test)]
+    gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl UploadWizard {
@@ -99,6 +105,9 @@ impl UploadWizard {
             notice: None,
             grid: None,
             review: review_menu(ctx, false),
+            job: None,
+            #[cfg(test)]
+            gate: None,
         };
         if text.trim().is_empty()
             && let Some(dir) = &ctx.dir
@@ -120,7 +129,8 @@ impl UploadWizard {
         wizard
     }
 
-    /// Adds the paths in `text` that exist. True when any was added.
+    /// Adds the paths in `text` that exist, once their files are listed. True
+    /// when any exists.
     fn add(&mut self, ctx: &Ctx, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() {
@@ -140,6 +150,8 @@ impl UploadWizard {
             .as_deref()
             .map(|dir| Records::new(dir).choices())
             .transpose();
+        let mut sources = self.sources.clone();
+        let mut targets = self.targets.clone();
         let mut added = false;
         let mut missing = Vec::new();
         for path in candidates {
@@ -149,7 +161,7 @@ impl UploadWizard {
             }
             let path = std::path::absolute(&path).unwrap_or(path);
             added = true;
-            if self.sources.iter().any(|s| s.path == path) {
+            if sources.iter().any(|s| s.path == path) {
                 continue;
             }
             let saved = choices
@@ -157,7 +169,7 @@ impl UploadWizard {
                 .ok()
                 .and_then(|v| v.as_ref())
                 .and_then(|folders| folders.get(&path));
-            self.targets.push(
+            targets.push(
                 AGENCIES
                     .iter()
                     .map(|a| {
@@ -166,12 +178,11 @@ impl UploadWizard {
                     })
                     .collect(),
             );
-            self.sources.push(Source {
+            sources.push(Source {
                 path,
                 subfolders: false,
             });
         }
-        self.scan = scan::scan(&self.sources);
         self.notice = (!missing.is_empty()).then(|| {
             let text = ctx
                 .msgs
@@ -180,6 +191,9 @@ impl UploadWizard {
         });
         if let Err(e) = choices {
             self.record_error(ctx, &e);
+        }
+        if added {
+            self.read_sources(ctx, sources, targets, true);
         }
         added
     }
@@ -217,6 +231,9 @@ impl UploadWizard {
     }
 
     pub fn on_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
+        if self.job.is_some() {
+            return self.job_key(key);
+        }
         match self.screen {
             Screen::Sources => self.sources_key(ctx, key),
             Screen::Targets => self.targets_key(ctx, key),
@@ -235,7 +252,7 @@ impl UploadWizard {
     /// A drop or a paste adds its paths; in an open field, an empty field takes
     /// them the same way and a field being typed in takes the text.
     pub fn on_paste(&mut self, ctx: &Ctx, text: &str) -> Step {
-        if self.screen != Screen::Sources {
+        if self.screen != Screen::Sources || self.job.is_some() {
             return Step::stay();
         }
         if let Some(field) = &mut self.field
@@ -284,13 +301,16 @@ impl UploadWizard {
             }
             (KeyCode::Enter, Row::Next) => self.open_targets(ctx),
             (KeyCode::Enter | KeyCode::Char(' '), Row::Subfolders(i)) => {
-                self.sources[i].subfolders = !self.sources[i].subfolders;
-                self.scan = scan::scan(&self.sources);
+                let mut sources = self.sources.clone();
+                sources[i].subfolders = !sources[i].subfolders;
+                return self.read_sources(ctx, sources, self.targets.clone(), false);
             }
             (KeyCode::Delete | KeyCode::Backspace, Row::Source(i) | Row::Subfolders(i)) => {
-                self.sources.remove(i);
-                self.targets.remove(i);
-                self.scan = scan::scan(&self.sources);
+                let mut sources = self.sources.clone();
+                let mut targets = self.targets.clone();
+                sources.remove(i);
+                targets.remove(i);
+                return self.read_sources(ctx, sources, targets, false);
             }
             // Typing anywhere starts a path.
             (KeyCode::Char(c), _) if ui::typed_char(&key).is_some() && c != ' ' => {
@@ -362,9 +382,7 @@ impl UploadWizard {
             GridKey::Next => {
                 self.keep_checks();
                 self.notice = None;
-                if let Err(e) = self.check_new(ctx) {
-                    self.record_error(ctx, &e);
-                }
+                return self.check_new(ctx);
             }
         }
         Step::stay()
@@ -395,6 +413,14 @@ impl UploadWizard {
     }
 
     pub fn view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
+        let mut view = self.screen_view(ctx, s, cols);
+        if let Some(keys) = self.reading(ctx) {
+            view.keys = keys;
+        }
+        view
+    }
+
+    fn screen_view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
         let m = &ctx.msgs;
         let inner = ui::inner_width(cols);
         if matches!(
@@ -610,8 +636,16 @@ fn review_menu(ctx: &Ctx, can_send: bool) -> Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{TempDir, drawn_at, key, text_of};
-    use std::path::MAIN_SEPARATOR;
+    use crate::{
+        dialog::Dialog,
+        ui::tests::{TempDir, drawn_at, key, text_of},
+    };
+    use ratatui::crossterm::event::KeyModifiers;
+    use std::{
+        path::MAIN_SEPARATOR,
+        sync::{atomic::Ordering, mpsc},
+        time::{Duration, Instant},
+    };
 
     /// The start of a JPEG of this size, padded to `size` bytes.
     fn jpeg(width: u16, height: u16, size: usize) -> Vec<u8> {
@@ -854,6 +888,123 @@ mod tests {
         assert!(end.contains("Shutterstock"), "the header stays: {end}");
     }
 
+    /// Holds the wizard's next job back until the sender sends or is dropped.
+    pub(super) fn hold(w: &mut UploadWizard) -> mpsc::Sender<()> {
+        let (release, gate) = mpsc::channel();
+        w.gate = Some(gate);
+        release
+    }
+
+    /// Ticks until the job is done, as the shell does.
+    pub(super) fn settle(w: &mut UploadWizard, ctx: &Ctx) -> Step {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let step = w.tick(ctx);
+            if !w.busy() {
+                return step;
+            }
+            assert!(Instant::now() < deadline, "still reading");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_slow_folder_shows_the_wait_and_esc_keeps_the_list_as_it_was() {
+        let ctx = ctx();
+        let t = batch();
+        let mut w = UploadWizard::new(&ctx, &t.0.join("SS").display().to_string());
+        let release = hold(&mut w);
+        w.on_paste(&ctx, &t.0.join("DS").display().to_string());
+        assert!(w.busy());
+        let shown = screen(&w, &ctx);
+        assert!(
+            shown.contains("Reading the files…") && shown.contains("· Esc cancel"),
+            "{shown}"
+        );
+        assert_eq!(w.sources.len(), 1, "{shown}");
+        // Meanwhile Next doesn't open, and a drop isn't taken.
+        w.on_key(&ctx, key(KeyCode::Enter));
+        w.on_paste(&ctx, &t.0.join("DS").display().to_string());
+        assert_eq!(w.screen, Screen::Sources);
+        let stop = w.job.as_ref().unwrap().stop.clone().unwrap();
+        w.on_key(&ctx, key(KeyCode::Esc));
+        assert!(!w.busy() && stop.load(Ordering::Relaxed));
+        drop(release);
+        assert!(!screen(&w, &ctx).contains("Reading"));
+        assert_eq!(w.sources.len(), 1);
+        assert!(
+            !w.on_key(&ctx, key(KeyCode::Up)).close,
+            "the box stays open"
+        );
+
+        let release = hold(&mut w);
+        w.on_paste(&ctx, &t.0.join("DS").display().to_string());
+        assert!(w.busy());
+        drop(release);
+        settle(&mut w, &ctx);
+        assert_eq!(w.sources.len(), 2);
+        assert_eq!(w.rows()[w.cursor], Row::Next);
+    }
+
+    #[test]
+    fn records_being_read_are_waited_for_and_ctrl_c_still_leaves() {
+        let (_t, mut ctx, _) = unfinished();
+        let mut w = UploadWizard::new(&ctx, "");
+        assert_eq!(w.screen, Screen::History);
+        let release = hold(&mut w);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        let shown = screen(&w, &ctx);
+        assert!(
+            shown.contains("Reading the files…") && !shown.contains("Esc"),
+            "{shown}"
+        );
+        w.on_key(&ctx, key(KeyCode::Esc));
+        assert!(w.busy(), "a record being read isn't left behind");
+        drop(release);
+        settle(&mut w, &ctx);
+        assert_eq!(w.screen, Screen::Actions);
+
+        let release = hold(&mut w);
+        w.on_key(&ctx, key(KeyCode::Char('1')));
+        assert!(w.busy());
+        let mut dialog = Dialog::Upload(Box::new(w));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(dialog.on_key(&mut ctx, ctrl_c).close);
+        drop(release);
+    }
+
+    #[test]
+    fn the_preview_waits_on_the_second_screen() {
+        let ctx = ctx();
+        let t = batch();
+        let mut w = UploadWizard::new(&ctx, &t.0.join("SS").display().to_string());
+        w.on_key(&ctx, key(KeyCode::Enter));
+        let release = hold(&mut w);
+        for code in [KeyCode::Char(' '), KeyCode::Up, KeyCode::Enter] {
+            w.on_key(&ctx, key(code));
+        }
+        assert!(w.busy(), "{}", screen(&w, &ctx));
+        assert_eq!(w.screen, Screen::Targets);
+        assert!(screen(&w, &ctx).contains("Reading the files…"));
+        drop(release);
+        settle(&mut w, &ctx);
+        assert_eq!(w.screen, Screen::Review);
+        assert!(screen(&w, &ctx).contains("Adobe Stock"));
+    }
+
+    #[test]
+    fn a_job_that_dies_says_so() {
+        let ctx = ctx();
+        let mut w = UploadWizard::new(&ctx, "");
+        w.start(&ctx, None, || panic!("lost"));
+        assert!(!w.busy());
+        let shown = screen(&w, &ctx);
+        assert!(
+            shown.contains("Reading the files stopped: something went wrong inside XSpace."),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn next_needs_files() {
         let ctx = ctx();
@@ -1084,7 +1235,7 @@ mod tests {
         );
         w.targets = vec![vec![true; AGENCIES.len()]; 2];
         w.grid = None;
-        w.check_new(&ctx).unwrap();
+        w.check_new(&ctx);
         let (shown, height) = drawn(w.view(&ctx, &s, 80));
         assert!(shown.contains("Adobe Stock (not tried yet)"), "{shown}");
         assert!(shown.contains("↑↓ or 1–3 pick"), "{shown}");

@@ -637,8 +637,13 @@ fn the_last_review_cannot_send_through_a_lock_taken_in_another_window() {
     let ctx = context(&t, server.port, "en_US");
     let mut first = review(&ctx, &t);
     let lock = review(&ctx, &t).plan.unwrap().reserve().unwrap();
+    let release = tests::hold(&mut first);
     let step = first.on_key(&ctx, key(KeyCode::Enter));
-    assert!(!first.busy());
+    // The new review is made from the second screen: there's no plan to show meanwhile.
+    assert_eq!(first.screen, Screen::Targets);
+    assert!(screen(&first, &ctx).contains("Reading the files…"));
+    drop(release);
+    tests::settle(&mut first, &ctx);
     assert!(step.print.iter().any(|l| l.text.contains("in use")));
     assert!(screen(&first, &ctx).contains("Another window"));
     assert!(!first.review.items[SEND].enabled);

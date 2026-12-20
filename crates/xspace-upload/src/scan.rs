@@ -8,6 +8,7 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::{
@@ -120,6 +121,17 @@ fn is_system_file(name: &str) -> bool {
 /// its own, is listed once. Links aren't followed, so nothing outside the
 /// chosen folders comes along.
 pub fn scan(sources: &[Source]) -> Scan {
+    list(sources, &AtomicBool::new(false))
+}
+
+/// As `scan`, but gives up once `stop` is set: a folder chosen by mistake may
+/// hold a whole disk.
+pub fn scan_until(sources: &[Source], stop: &AtomicBool) -> Option<Scan> {
+    let scan = list(sources, stop);
+    (!stop.load(Ordering::Relaxed)).then_some(scan)
+}
+
+fn list(sources: &[Source], stop: &AtomicBool) -> Scan {
     let mut scan = Scan::default();
     let mut seen = HashSet::new();
     for (index, source) in sources.iter().enumerate() {
@@ -128,6 +140,7 @@ pub fn scan(sources: &[Source]) -> Scan {
             seen: &mut seen,
             report: SourceReport::default(),
             source: index,
+            stop,
         };
         let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
         match fs::symlink_metadata(&path) {
@@ -154,6 +167,7 @@ struct Found<'a> {
     seen: &'a mut HashSet<PathBuf>,
     report: SourceReport,
     source: usize,
+    stop: &'a AtomicBool,
 }
 
 impl Found<'_> {
@@ -199,6 +213,9 @@ impl Found<'_> {
     /// entries that can't be read inside it are counted.
     fn walk(&mut self, dir: &Path, subfolders: bool) -> io::Result<()> {
         for entry in sorted_entries(dir, &mut self.report.unreadable)? {
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
             let Ok(kind) = entry.file_type() else {
                 self.report.unreadable += 1;
                 continue;
@@ -210,7 +227,7 @@ impl Found<'_> {
                     }
                 } else {
                     self.report.left_out_folders += 1;
-                    self.report.left_out_files += count_files(&entry.path());
+                    self.report.left_out_files += count_files(&entry.path(), self.stop);
                 }
             } else if kind.is_file() {
                 match entry.metadata() {
@@ -241,7 +258,10 @@ fn sorted_entries(dir: &Path, unreadable: &mut usize) -> io::Result<Vec<fs::DirE
 }
 
 /// The files in a folder and its subfolders, counted the way a scan would find them.
-fn count_files(dir: &Path) -> usize {
+fn count_files(dir: &Path, stop: &AtomicBool) -> usize {
+    if stop.load(Ordering::Relaxed) {
+        return 0;
+    }
     let mut ignored = 0;
     let Ok(entries) = sorted_entries(dir, &mut ignored) else {
         return 0;
@@ -249,7 +269,7 @@ fn count_files(dir: &Path) -> usize {
     entries
         .iter()
         .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => count_files(&e.path()),
+            Ok(t) if t.is_dir() => count_files(&e.path(), stop),
             Ok(t) if t.is_file() => 1,
             _ => 0,
         })
@@ -367,6 +387,26 @@ pub(crate) mod tests {
         );
         assert_eq!(s.sources[2].files, 0, "already listed through its folder");
         assert_eq!(s.sources[1].bytes, 3);
+    }
+
+    #[test]
+    fn a_stopped_scan_reads_no_further() {
+        let t = TempDir::new();
+        t.write("a.mp4", b"1");
+        t.write("day1/b.mp4", b"1");
+        t.write("day1/deeper/c.mp4", b"1");
+        let stop = AtomicBool::new(false);
+        let found = scan_until(&[folder(&t.0, false)], &stop).unwrap();
+        assert_eq!(names(&found), ["a.mp4"]);
+        assert_eq!(count_files(&t.0, &stop), 3);
+        stop.store(true, Ordering::Relaxed);
+        assert!(scan_until(&[folder(&t.0, false)], &stop).is_none());
+        for subfolders in [false, true] {
+            let partial = list(&[folder(&t.0, subfolders)], &stop);
+            assert!(partial.files.is_empty(), "{subfolders}");
+            assert_eq!(partial.sources[0].left_out_files, 0);
+        }
+        assert_eq!(count_files(&t.0, &stop), 0);
     }
 
     #[test]

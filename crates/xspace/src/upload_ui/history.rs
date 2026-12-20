@@ -88,11 +88,31 @@ impl UploadWizard {
         self.notice = Some((Tone::Fail, upload::record_error(&ctx.msgs, error).into()));
     }
 
-    pub(super) fn check_new(&mut self, ctx: &Ctx) -> io::Result<()> {
+    /// Previews the sources as chosen, first asking whether to send again
+    /// what an unfinished upload has sent.
+    pub(super) fn check_new(&mut self, ctx: &Ctx) -> Step {
+        let dir = ctx.dir.clone();
+        let sources = self.sources.clone();
         let targets = self.chosen();
-        let plan = Plan::new(ctx.dir.as_deref(), &self.sources, &targets, Mode::Remaining)?;
+        self.after(
+            ctx,
+            move || {
+                Plan::new(dir.as_deref(), &sources, &targets, Mode::Remaining)
+                    .map(|plan| (plan, sources, targets))
+            },
+            |w, ctx, (plan, sources, targets)| w.offer(ctx, plan, &sources, &targets),
+        )
+    }
+
+    fn offer(
+        &mut self,
+        ctx: &Ctx,
+        plan: Plan,
+        sources: &[Source],
+        targets: &[Vec<&'static Agency>],
+    ) -> io::Result<()> {
         if let Some(dir) = &ctx.dir {
-            Records::new(dir).remember(&self.sources, &targets)?;
+            Records::new(dir).remember(sources, targets)?;
         }
         if plan
             .previews()
@@ -182,9 +202,17 @@ impl UploadWizard {
                         self.field = Some(PathField::new(""));
                     }
                     KeyCode::Enter => {
-                        self.history[self.selected] =
-                            records().inspect(&self.history[self.selected])?;
-                        self.actions(ctx);
+                        let (records, upload) = (records(), self.history[self.selected].clone());
+                        let selected = self.selected;
+                        return Ok(self.after(
+                            ctx,
+                            move || records.inspect(&upload),
+                            move |w, ctx, updated| {
+                                w.history[selected] = updated;
+                                w.actions(ctx);
+                                Ok(())
+                            },
+                        ));
                     }
                     KeyCode::Delete | KeyCode::Backspace if self.selected < n - 1 => {
                         self.confirm(ctx, false)
@@ -195,8 +223,15 @@ impl UploadWizard {
             Screen::Actions => match self.menu.on_key(key) {
                 Pick::Chose(i @ 0..=1) => {
                     let mode = if i == 0 { Mode::Remaining } else { Mode::All };
-                    let plan = records().resume(&self.history[self.selected], mode)?;
-                    self.show_review(ctx, plan);
+                    let (records, upload) = (records(), self.history[self.selected].clone());
+                    return Ok(self.after(
+                        ctx,
+                        move || records.resume(&upload, mode),
+                        |w, ctx, plan| {
+                            w.show_review(ctx, plan);
+                            Ok(())
+                        },
+                    ));
                 }
                 Pick::Chose(2) => {
                     return Ok(Step::print(details(ctx, &self.history[self.selected])));
@@ -226,9 +261,16 @@ impl UploadWizard {
                     self.show_review(ctx, plan);
                 }
                 Pick::Chose(1) => {
-                    let plan =
-                        Plan::new(ctx.dir.as_deref(), &self.sources, &self.chosen(), Mode::All)?;
-                    self.show_review(ctx, plan);
+                    let dir = ctx.dir.clone();
+                    let (sources, targets) = (self.sources.clone(), self.chosen());
+                    return Ok(self.after(
+                        ctx,
+                        move || Plan::new(dir.as_deref(), &sources, &targets, Mode::All),
+                        |w, ctx, plan| {
+                            w.show_review(ctx, plan);
+                            Ok(())
+                        },
+                    ));
                 }
                 Pick::Back | Pick::Chose(2) => self.screen = Screen::Targets,
                 _ => (),

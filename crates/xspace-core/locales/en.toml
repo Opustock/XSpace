@@ -173,6 +173,9 @@
 "upload.ui.keys.field" = "Tab complete · ↑↓ suggestions · Enter add · Esc cancel"
 "upload.ui.keys.targets" = "↑↓←→ move · Space check · Enter choose · Esc back"
 "upload.ui.keys.review" = "↑↓ or 1–3 pick · Enter run · Esc back"
+"upload.ui.reading" = "Reading the files… {seconds} s"
+"upload.ui.reading_stop" = "Reading the files… {seconds} s · Esc cancel"
+"upload.ui.read_failed" = "Reading the files stopped: something went wrong inside XSpace."
 
 "upload.record.title" = "Upload"
 "upload.record.unfinished" = "Unfinished uploads"

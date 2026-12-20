@@ -173,6 +173,9 @@
 "upload.ui.keys.field" = "Tab lengkapi · ↑↓ saran · Enter tambah · Esc batal"
 "upload.ui.keys.targets" = "↑↓←→ pindah · Spasi centang · Enter pilih · Esc kembali"
 "upload.ui.keys.review" = "↑↓ atau 1–3 pilih · Enter jalankan · Esc kembali"
+"upload.ui.reading" = "Membaca berkas… {seconds} s"
+"upload.ui.reading_stop" = "Membaca berkas… {seconds} s · Esc batal"
+"upload.ui.read_failed" = "Pembacaan berkas terhenti: terjadi kesalahan di dalam XSpace."
 
 "upload.record.title" = "Upload"
 "upload.record.unfinished" = "Belum selesai"

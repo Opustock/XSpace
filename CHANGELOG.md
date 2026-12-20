@@ -31,3 +31,4 @@ All notable changes to XSpace are recorded here. The format follows
 - Slow transfers are marked as slow but not restarted, unless `restart_slow = true` is set under `[upload]` in the
   settings file.
 - A long list of folders in `/upload` scrolls, and the agencies' names stay in sight.
+- `/upload` keeps responding while it reads a large folder, and Esc cancels adding one that takes too long.
