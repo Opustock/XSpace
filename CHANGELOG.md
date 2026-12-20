@@ -30,3 +30,4 @@ All notable changes to XSpace are recorded here. The format follows
 - Upload stops sending to an agency after three files in a row fail there.
 - Slow transfers are marked as slow but not restarted, unless `restart_slow = true` is set under `[upload]` in the
   settings file.
+- A long list of folders in `/upload` scrolls, and the agencies' names stay in sight.

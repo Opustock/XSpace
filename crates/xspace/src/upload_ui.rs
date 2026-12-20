@@ -405,10 +405,15 @@ impl UploadWizard {
         }
         let mut body = Vec::new();
         let mut cursor = None;
+        let mut focus = None;
+        let mut pinned = 0;
         let (title, keys) = match self.screen {
             Screen::Sources => {
                 for (n, row) in self.rows().into_iter().enumerate() {
                     let here = self.field.is_none() && n == self.cursor;
+                    if here {
+                        focus = Some(body.len() as u16);
+                    }
                     let mark = if here { "› " } else { "  " };
                     let style = if here { s.selected() } else { Style::default() };
                     match row {
@@ -486,6 +491,8 @@ impl UploadWizard {
             }
             Screen::Targets => {
                 if let Some(grid) = &self.grid {
+                    focus = Some((body.len() + grid.focus()) as u16);
+                    pinned = body.len() as u16 + grid.header();
                     body.extend(grid.lines(s, inner, m.get("upload.ui.next")));
                 }
                 ("upload.ui.title.targets", "upload.ui.keys.targets")
@@ -507,6 +514,8 @@ impl UploadWizard {
             body,
             keys: m.get(keys).to_string(),
             cursor,
+            focus,
+            pinned,
         }
     }
 
@@ -601,7 +610,7 @@ fn review_menu(ctx: &Ctx, can_send: bool) -> Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{TempDir, key, text_of};
+    use crate::ui::tests::{TempDir, drawn_at, key, text_of};
     use std::path::MAIN_SEPARATOR;
 
     /// The start of a JPEG of this size, padded to `size` bytes.
@@ -800,6 +809,49 @@ mod tests {
         w.on_key(&ctx, key(KeyCode::Esc));
         assert_eq!(w.screen, Screen::Sources);
         assert!(w.on_key(&ctx, key(KeyCode::Esc)).close);
+    }
+
+    #[test]
+    fn many_sources_scroll_on_a_small_screen() {
+        let ctx = ctx();
+        let t = TempDir::new();
+        let dropped: Vec<String> = (0..25)
+            .map(|i| {
+                t.write(&format!("f{i:02}/clip{i:02}.mp4"), b"x");
+                format!("'{}'", t.0.join(format!("f{i:02}")).display())
+            })
+            .collect();
+        let mut w = UploadWizard::new(&ctx, "");
+        w.on_paste(&ctx, &dropped.join(" "));
+        assert_eq!(w.sources.len(), 25);
+        let shown = |w: &UploadWizard| drawn_at(w.view(&ctx, &Styles::new(false), 80), 80, 24);
+        w.cursor = w.index_of(Row::Next);
+        let bottom = shown(&w);
+        assert!(
+            bottom.contains("› Next") && bottom.contains("f24"),
+            "{bottom}"
+        );
+        assert!(bottom.contains('↑') && !bottom.contains("f00"), "{bottom}");
+        w.cursor = 0;
+        let top = shown(&w);
+        assert!(top.contains("› ") && top.contains("f00"), "{top}");
+        assert!(top.contains('↓') && !top.contains("Next"), "{top}");
+        w.cursor = w.index_of(Row::Next);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Targets);
+        let grid = shown(&w);
+        assert!(
+            grid.contains("Shutterstock") && grid.contains("f00"),
+            "{grid}"
+        );
+        assert!(grid.contains('↓') && !grid.contains("f24"), "{grid}");
+        for _ in 0..25 {
+            w.on_key(&ctx, key(KeyCode::Down));
+        }
+        let end = shown(&w);
+        assert!(end.contains("› Next") && end.contains("f24"), "{end}");
+        assert!(end.contains('↑') && !end.contains("f00"), "{end}");
+        assert!(end.contains("Shutterstock"), "the header stays: {end}");
     }
 
     #[test]

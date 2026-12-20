@@ -245,6 +245,8 @@ impl AccountsPanel {
             body,
             keys: keys.to_string(),
             cursor,
+            focus: None,
+            pinned: 0,
         }
     }
 }

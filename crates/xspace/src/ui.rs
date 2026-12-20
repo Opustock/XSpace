@@ -249,6 +249,11 @@ pub struct View {
     pub body: Vec<Line<'static>>,
     pub keys: String,
     pub cursor: Option<(u16, u16)>,
+    /// The line to keep in sight when the body is taller than the screen.
+    pub focus: Option<u16>,
+    /// Leading lines that stay put when the body scrolls, such as a table's
+    /// header.
+    pub pinned: u16,
 }
 
 impl View {
@@ -264,7 +269,25 @@ impl View {
             height: box_height,
             ..area
         };
-        let block = Block::bordered()
+        // A body taller than the screen scrolls under its pinned lines, to keep
+        // the focused line, or the field being typed in, near the middle.
+        let rows = box_height.saturating_sub(2);
+        let total = self.body.len() as u16;
+        let pinned = self.pinned.min(rows).min(total);
+        let room = rows - pinned;
+        let rest = total - pinned;
+        let offset = match self.focus.or(self.cursor.map(|(line, _)| line)) {
+            Some(line) if rest > room => line
+                .saturating_sub(pinned)
+                .saturating_sub(room / 2)
+                .min(rest - room),
+            _ => 0,
+        };
+        let below = rest.saturating_sub(offset + room);
+        let mut body = self.body;
+        body.drain(usize::from(pinned)..usize::from(pinned + offset));
+        body.truncate(usize::from(rows));
+        let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(s.accent)
             .padding(Padding::horizontal(1))
@@ -273,7 +296,13 @@ impl View {
                 Span::styled(self.title, s.selected()),
                 Span::raw(" "),
             ]));
-        frame.render_widget(Paragraph::new(self.body).block(block), box_area);
+        if offset > 0 {
+            block = block.title_top(Line::styled(format!(" ↑ {offset} "), s.dim).right_aligned());
+        }
+        if below > 0 {
+            block = block.title_bottom(Line::styled(format!(" ↓ {below} "), s.dim).right_aligned());
+        }
+        frame.render_widget(Paragraph::new(body).block(block), box_area);
         if area.height > box_height {
             let keys_area = Rect {
                 y: area.y + box_height,
@@ -285,10 +314,17 @@ impl View {
                 keys_area,
             );
         }
+        let shown = |line: u16| {
+            if line < pinned {
+                return Some(line);
+            }
+            let row = line.checked_sub(offset)?;
+            (row >= pinned && row < rows).then_some(row)
+        };
         if let Some((line, col)) = self.cursor
-            && line + 1 < box_height
+            && let Some(row) = shown(line)
         {
-            frame.set_cursor_position((area.x + 2 + col, area.y + 1 + line));
+            frame.set_cursor_position((area.x + 2 + col, area.y + 1 + row));
         }
     }
 }
@@ -485,6 +521,16 @@ impl Grid {
             _ => {}
         }
         GridKey::None
+    }
+
+    /// The line of `lines` the cursor is on.
+    pub fn focus(&self) -> usize {
+        self.row + usize::from(self.header())
+    }
+
+    /// The lines of `lines` that name the columns: a matrix's header.
+    pub fn header(&self) -> u16 {
+        if self.is_list() { 0 } else { 1 }
     }
 
     pub fn lines(&self, s: &Styles, cols: usize, next: &str) -> Vec<Line<'static>> {
@@ -920,6 +966,94 @@ pub(crate) mod tests {
 
     pub fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// The screen a view leaves in a terminal of this size, one row per line.
+    pub fn drawn_at(view: View, cols: u16, rows: u16) -> String {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut term = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+        term.draw(|f| view.draw(f, &Styles::new(false))).unwrap();
+        let cells: Vec<&str> = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        cells
+            .chunks(usize::from(cols))
+            .map(|row| row.concat())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn numbered(n: usize) -> Vec<Line<'static>> {
+        (0..n).map(|i| Line::raw(format!("line {i}"))).collect()
+    }
+
+    #[test]
+    fn a_tall_body_scrolls_to_keep_its_focus_in_sight() {
+        let view = |focus| View {
+            title: "Title".into(),
+            body: numbered(30),
+            keys: "keys".into(),
+            cursor: None,
+            focus,
+            pinned: 0,
+        };
+        // 10 rows: the box's borders, 7 lines and the keys.
+        let top = drawn_at(view(None), 40, 10);
+        assert!(top.contains("line 0") && top.contains("line 6"), "{top}");
+        assert!(!top.contains("line 7") && top.contains("↓ 23"), "{top}");
+        assert!(
+            !top.contains('↑') && top.ends_with(&format!("{:<40}", "  keys")),
+            "{top}"
+        );
+        let middle = drawn_at(view(Some(15)), 40, 10);
+        assert!(
+            middle.contains("line 12") && middle.contains("line 18"),
+            "{middle}"
+        );
+        assert!(
+            middle.contains("↑ 12") && middle.contains("↓ 11"),
+            "{middle}"
+        );
+        let end = drawn_at(view(Some(29)), 40, 10);
+        assert!(end.contains("line 23") && end.contains("line 29"), "{end}");
+        assert!(end.contains("↑ 23") && !end.contains('↓'), "{end}");
+    }
+
+    #[test]
+    fn pinned_lines_stay_while_the_rest_scrolls() {
+        let view = View {
+            title: "Title".into(),
+            body: numbered(30),
+            keys: "keys".into(),
+            cursor: None,
+            focus: Some(29),
+            pinned: 1,
+        };
+        let end = drawn_at(view, 40, 10);
+        assert!(end.contains("line 0") && !end.contains("line 23"), "{end}");
+        assert!(end.contains("line 24") && end.contains("line 29"), "{end}");
+        assert!(end.contains("↑ 23") && !end.contains('↓'), "{end}");
+    }
+
+    #[test]
+    fn the_typing_cursor_follows_a_scrolled_body() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let view = View {
+            title: "Title".into(),
+            body: numbered(30),
+            keys: "keys".into(),
+            cursor: Some((20, 3)),
+            focus: None,
+            pinned: 0,
+        };
+        let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| view.draw(f, &Styles::new(false))).unwrap();
+        // Line 20 is shown in the middle row of the seven, under the top border.
+        term.backend_mut().assert_cursor_position((5, 4));
     }
 
     pub fn text_of(lines: &[Line]) -> String {

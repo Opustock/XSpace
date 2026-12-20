@@ -181,6 +181,8 @@ fn menu_view(m: &Messages, finished: Option<&send::Batch>, menu: &Menu, s: &Styl
         body,
         keys: m.get(keys).to_owned(),
         cursor: None,
+        focus: None,
+        pinned: 0,
     }
 }
 
@@ -272,5 +274,7 @@ pub(super) fn progress(m: &Messages, batch: &send::Batch, s: &Styles, inner: usi
         body,
         keys: keys.to_owned(),
         cursor: None,
+        focus: None,
+        pinned: 0,
     }
 }

@@ -78,6 +78,8 @@ impl SettingsPanel {
             body: menu.lines(s),
             keys: keys.to_string(),
             cursor: None,
+            focus: None,
+            pinned: 0,
         }
     }
 }
