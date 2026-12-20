@@ -53,6 +53,11 @@ pub trait Store {
     fn set(&self, key: &str, password: &str) -> Result<(), String>;
     /// Removes the password. Removing one that isn't there is fine.
     fn delete(&self, key: &str) -> Result<(), String>;
+    /// Whether a password is kept, found without opening it where the store
+    /// allows.
+    fn has(&self, key: &str) -> Result<bool, String> {
+        self.get(key).map(|password| password.is_some())
+    }
 }
 
 /// The system's credential store.
@@ -84,6 +89,20 @@ impl Store for SystemStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    // The Keychain asks before an XSpace without a Developer ID opens a
+    // password, again after every update. Finding the item by its attributes
+    // doesn't ask.
+    #[cfg(target_os = "macos")]
+    fn has(&self, key: &str) -> Result<bool, String> {
+        keyring::Entry::store_status()
+            .as_ref()
+            .map_err(|e| e.to_string())?;
+        let spec = HashMap::from([("service", SERVICE), ("user", key)]);
+        keyring_core::Entry::search(&spec)
+            .map(|found| !found.is_empty())
+            .map_err(|e| e.to_string())
     }
 }
 

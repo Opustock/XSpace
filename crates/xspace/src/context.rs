@@ -82,8 +82,8 @@ impl Ctx {
 
     pub fn password_state(&self, agency: &str, username: &str) -> PasswordState {
         let key = credentials::account_key(agency, username);
-        let stored = self.store.get(&key);
-        if let Ok(Some(_)) = stored {
+        let stored = self.store.has(&key);
+        if let Ok(true) = stored {
             return PasswordState::Saved;
         }
         if let Ok(Some(_)) = self.session.get(&key) {

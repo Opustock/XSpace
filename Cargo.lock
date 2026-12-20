@@ -4141,6 +4141,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "keyring",
+ "keyring-core",
  "serde",
  "serde_json",
  "sys-locale",

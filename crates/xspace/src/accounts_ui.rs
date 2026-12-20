@@ -343,7 +343,11 @@ mod tests {
         dialog::Dialog,
         ui::tests::{TempDir, key, text_of},
     };
-    use xspace_core::{config::Account, credentials::MemoryStore, paths};
+    use xspace_core::{
+        config::Account,
+        credentials::{MemoryStore, Store},
+        paths,
+    };
 
     fn ctx(t: &TempDir) -> Ctx {
         let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
@@ -360,6 +364,55 @@ mod tests {
         for c in text.chars() {
             panel.on_key(ctx, key(KeyCode::Char(c)));
         }
+    }
+
+    /// Knows which passwords it keeps, but must never open one.
+    struct Sealed;
+
+    impl Store for Sealed {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            panic!("a password was opened")
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn has(&self, key: &str) -> Result<bool, String> {
+            Ok(key == "vecteezy:someone")
+        }
+    }
+
+    #[test]
+    fn listing_accounts_and_their_actions_opens_no_password() {
+        let t = TempDir::new();
+        let mut c = ctx(&t);
+        c.store = Box::new(Sealed);
+        for (agency, username) in [("vecteezy", "someone"), ("dreamstime", "other")] {
+            let account = Account {
+                username: username.into(),
+                host: None,
+                port: None,
+            };
+            c.config.accounts.insert(agency.into(), account);
+        }
+        let mut panel = AccountsPanel::new(&c);
+        let list = shown(&panel, &c);
+        assert!(list.contains("someone  ·  saved"), "{list}");
+        // Vecteezy is the fourth agency.
+        for _ in 0..3 {
+            panel.on_key(&mut c, key(KeyCode::Down));
+        }
+        panel.on_key(&mut c, key(KeyCode::Enter));
+        let actions = shown(&panel, &c);
+        assert!(actions.contains("Try logging in"), "{actions}");
+        let (doctor, _) = crate::commands::doctor(&c, true);
+        let doctor: Vec<_> = doctor.iter().map(|line| line.text.as_str()).collect();
+        assert!(
+            doctor.iter().any(|l| l.contains("Vecteezy (saved)")),
+            "{doctor:?}"
+        );
     }
 
     #[test]
