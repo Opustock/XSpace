@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Additional terms under GPL section 7 apply: see NOTICE.md.
 
-# Link the C runtime into xspace.exe, so that it runs on a Windows without the Visual C++ Redistributable.
+# Link the C runtime into xspace.exe, so it runs on Windows without the Visual C++ Redistributable installed.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
