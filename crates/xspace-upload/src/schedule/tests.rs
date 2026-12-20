@@ -422,6 +422,45 @@ async fn refused_stors_keep_the_login_and_stop_after_three_files() {
 }
 
 #[tokio::test]
+async fn a_failed_data_connection_is_retried_on_a_new_login_after_removing_any_leftover() {
+    let batch = Batch::new(&[("a.mp4", 40)]);
+    let (ca, server) = ftps_server(Behavior {
+        refuse_store: Some(425),
+        empty_on_refusal: true,
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(results(&events), [("dreamstime", 0, 3, "refused")]);
+    let state = server.state();
+    let count = |command: &str| {
+        state
+            .commands
+            .iter()
+            .filter(|c| c.starts_with(command))
+            .count()
+    };
+    assert_eq!((count("PASS"), count("STOR"), count("DELE")), (4, 3, 3));
+    assert!(state.files.is_empty());
+}
+
+#[tokio::test]
+async fn a_name_taken_after_the_first_attempt_is_held_not_called_existing() {
+    let batch = Batch::new(&[("a.mp4", 40)]);
+    let (ca, server) = ftps_server(Behavior {
+        refuse_store: Some(451),
+        empty_on_refusal: true,
+        ..Behavior::default()
+    })
+    .await;
+    let events = finish(&batch.ftp(&ca, server.port)).await;
+    assert_eq!(results(&events), [("dreamstime", 0, 2, "cleanup")]);
+    let state = server.state();
+    assert_eq!(state.commands.iter().filter(|c| *c == "PASS").count(), 1);
+    assert!(state.files["/video/a.mp4"].is_empty());
+}
+
+#[tokio::test]
 async fn files_already_at_the_agency_are_not_failures_of_the_agency() {
     let batch = Batch::new(&[("a.mp4", 40), ("b.mp4", 30), ("c.mp4", 20), ("d.mp4", 10)]);
     let server = SftpServer::start(SftpBehavior::default()).await;

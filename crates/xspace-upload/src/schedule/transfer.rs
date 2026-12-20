@@ -155,6 +155,8 @@ impl Item<'_> {
         // case the old connection published its file late.
         match client.size(name).await {
             Ok(None) => Ok(body),
+            // On a retry the name may hold what an earlier attempt left.
+            Ok(Some(_)) if self.attempt > 1 => Err(Failure::Cleanup(None)),
             Ok(Some(_)) => Err(Failure::Exists),
             Err(error) => {
                 *open = None;
@@ -194,14 +196,13 @@ impl Item<'_> {
             return outcome;
         }
         let sent = bytes.into_inner();
-        if sent == NOT_OPEN {
-            // A refused STOR or OPEN leaves nothing behind, and a connection
-            // that got the answer can take the next file without a new login.
-            if !open.as_ref().unwrap().usable() {
-                *open = None;
-            }
+        if sent == NOT_OPEN && refused(&outcome) && open.as_ref().unwrap().usable() {
+            // The connection got its answer and can take the next file
+            // without a new login.
             return outcome;
         }
+        // Anything else may have created the file before the transfer began,
+        // so check for it as after a cut.
         let mut old = open.take().unwrap();
         // A stop after the last progress report is not a lost final reply:
         // the client might not even have sent CLOSE. Never claim success.
@@ -353,6 +354,20 @@ fn interrupted(outcome: &Outcome) -> bool {
             e.as_ref(),
             Error::Ftps(ftps::Error::Stalled | ftps::Error::Source(_) | ftps::Error::Changed)
         ),
+        _ => false,
+    }
+}
+
+/// The server refused STOR or OPEN outright, which leaves nothing behind.
+/// After 425 or 426 the data connection failed instead: the file may exist,
+/// and XFtp got past every 425 at Shutterstock on a new connection.
+fn refused(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Failed(Failure::Connection(e)) => match e.as_ref() {
+            Error::Ftps(ftps::Error::Refused(reply)) => !matches!(reply.code, 425 | 426),
+            Error::Sftp(sftp::Error::Refused(_)) => true,
+            _ => false,
+        },
         _ => false,
     }
 }
