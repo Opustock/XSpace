@@ -45,9 +45,14 @@ impl UploadWizard {
         self.sending() || self.job.is_some()
     }
 
-    /// Ctrl+C asks whether to stop, as Esc does, and never just leaves.
-    pub fn sending(&self) -> bool {
+    fn sending(&self) -> bool {
         matches!(self.screen, Screen::Sending | Screen::Stop)
+    }
+
+    /// Sending, or reading upload records: Ctrl+C does what Esc does, and
+    /// never just closes the box on them.
+    pub fn keeps_open(&self) -> bool {
+        self.sending() || self.job.as_ref().is_some_and(|job| job.stop.is_none())
     }
 
     pub fn tick(&mut self, ctx: &Ctx) -> Step {

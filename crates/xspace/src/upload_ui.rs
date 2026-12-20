@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn a_slow_folder_shows_the_wait_and_esc_keeps_the_list_as_it_was() {
-        let ctx = ctx();
+        let mut ctx = ctx();
         let t = batch();
         let mut w = UploadWizard::new(&ctx, &t.0.join("SS").display().to_string());
         let release = hold(&mut w);
@@ -937,6 +937,20 @@ mod tests {
             "the box stays open"
         );
 
+        // Ctrl+C stops the read too, and leaves.
+        let release = hold(&mut w);
+        w.on_paste(&ctx, &t.0.join("DS").display().to_string());
+        let stop = w.job.as_ref().unwrap().stop.clone().unwrap();
+        let mut dialog = Dialog::Upload(Box::new(w));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(dialog.on_key(&mut ctx, ctrl_c).close);
+        assert!(stop.load(Ordering::Relaxed));
+        drop(release);
+        let Dialog::Upload(mut w) = dialog else {
+            unreachable!()
+        };
+        assert!(!w.busy());
+
         let release = hold(&mut w);
         w.on_paste(&ctx, &t.0.join("DS").display().to_string());
         assert!(w.busy());
@@ -947,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn records_being_read_are_waited_for_and_ctrl_c_still_leaves() {
+    fn records_being_read_are_waited_for_even_by_ctrl_c() {
         let (_t, mut ctx, _) = unfinished();
         let mut w = UploadWizard::new(&ctx, "");
         assert_eq!(w.screen, Screen::History);
@@ -958,19 +972,19 @@ mod tests {
             shown.contains("Reading the files…") && !shown.contains("Esc"),
             "{shown}"
         );
-        w.on_key(&ctx, key(KeyCode::Esc));
-        assert!(w.busy(), "a record being read isn't left behind");
-        drop(release);
-        settle(&mut w, &ctx);
-        assert_eq!(w.screen, Screen::Actions);
-
-        let release = hold(&mut w);
-        w.on_key(&ctx, key(KeyCode::Char('1')));
-        assert!(w.busy());
         let mut dialog = Dialog::Upload(Box::new(w));
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(dialog.on_key(&mut ctx, ctrl_c).close);
+        // A record left being read could change under the next /upload.
+        for stroke in [key(KeyCode::Esc), ctrl_c] {
+            assert!(!dialog.on_key(&mut ctx, stroke).close);
+            assert!(dialog.busy());
+        }
         drop(release);
+        let Dialog::Upload(mut w) = dialog else {
+            unreachable!()
+        };
+        settle(&mut w, &ctx);
+        assert_eq!(w.screen, Screen::Actions);
     }
 
     #[test]

@@ -32,10 +32,11 @@ impl Dialog {
 
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> Step {
         // Ctrl+C leaves any dialog, as Esc does from its first screen. What a
-        // dialog waits on is stopped first, as Esc stops it, so it's told.
+        // dialog waits on is stopped first, as Esc stops it, so it's told. An
+        // upload being sent or its records being read are never left behind.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             if let Dialog::Upload(wizard) = self
-                && wizard.sending()
+                && wizard.keeps_open()
             {
                 return wizard.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             }
