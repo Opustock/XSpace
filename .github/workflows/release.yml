@@ -70,7 +70,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Room for the measurement's 20 minutes after a slow build.
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
