@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-use std::{process::Command, sync::Arc, time::Duration};
+use std::{
+    process::{Command, Output, Stdio},
+    sync::{Arc, PoisonError, RwLock},
+    time::Duration,
+};
 
 use super::*;
 use crate::{
@@ -47,6 +51,22 @@ fn create(dir: &TempDir, records: &Records) -> Upload {
 fn save(records: &Records, upload: &mut Upload) {
     let _lock = records.lock_upload(upload.id).unwrap();
     records.save(upload).unwrap();
+}
+
+/// Read by every lock attempt and written while a child process runs: see
+/// `Records::lock`.
+pub(super) static CHILDREN: RwLock<()> = RwLock::new(());
+
+fn run_alone(command: &mut Command) -> Output {
+    let _alone = CHILDREN.write().unwrap_or_else(PoisonError::into_inner);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap()
 }
 
 #[test]
@@ -433,14 +453,14 @@ fn another_process_cannot_reserve_the_same_upload_or_agency() {
     }
     let (dir, records) = batch();
     let held = review(&dir, &["adobe"], Mode::Remaining).reserve().unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "record::tests::another_process_cannot_reserve_the_same_upload_or_agency",
-        ])
-        .env(CHILD, &dir.0)
-        .output()
-        .unwrap();
+    let child = run_alone(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "record::tests::another_process_cannot_reserve_the_same_upload_or_agency",
+            ])
+            .env(CHILD, &dir.0),
+    );
     assert!(child.status.success(), "{child:?}");
     assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
     let plan = review(&dir, &["adobe", "dreamstime"], Mode::Remaining);
@@ -450,6 +470,36 @@ fn another_process_cannot_reserve_the_same_upload_or_agency() {
     assert_eq!(records.unfinished().unwrap().len(), 2);
     drop((held, other));
     assert!(records.lock_agency(find("adobe").unwrap()).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_starting_child_process_cannot_keep_a_released_lock() {
+    use std::{
+        io::{Read, Write},
+        os::unix::process::CommandExt,
+    };
+    let (dir, _) = batch();
+    let held = review(&dir, &["adobe"], Mode::Remaining).reserve().unwrap();
+    let (mut forked, writer) = std::io::pipe().unwrap();
+    let runner = std::thread::spawn(move || {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "none"]);
+        // SAFETY: after fork the child only writes one byte and sleeps, both
+        // plain system calls. The sleep keeps our descriptors open in it.
+        unsafe {
+            command.pre_exec(move || {
+                (&writer).write_all(b"x")?;
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(())
+            });
+        }
+        run_alone(&mut command)
+    });
+    forked.read_exact(&mut [0]).unwrap();
+    drop(held);
+    drop(review(&dir, &["adobe"], Mode::Remaining).reserve().unwrap());
+    assert!(runner.join().unwrap().status.success());
 }
 
 fn run(dir: &TempDir, server: &SftpServer) -> Running {

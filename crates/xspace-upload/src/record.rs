@@ -218,6 +218,12 @@ impl Records {
     // Locks live on separate, stable files. Renaming a JSON file must not
     // release its lock or leave a second process locking a different inode.
     fn lock(&self, name: &str) -> io::Result<File> {
+        // A child process holds copies of our descriptors until it execs, so a
+        // lock released meanwhile stays taken. Tests start children alone.
+        #[cfg(test)]
+        let _no_child = tests::CHILDREN
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.dir.join(format!("{name}.lock"));
         let mut opts = fs::OpenOptions::new();
         opts.read(true).write(true).create(true).truncate(false);
