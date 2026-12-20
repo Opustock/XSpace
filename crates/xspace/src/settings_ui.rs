@@ -55,7 +55,7 @@ impl SettingsPanel {
         }
         match self.menu.on_key(key) {
             Pick::Chose(UPDATE) => {
-                let value = if ctx.config.update_check() {
+                let value = if crate::update::enabled(ctx) {
                     "off"
                 } else {
                     "on"
@@ -116,7 +116,7 @@ fn main_menu(ctx: &Ctx) -> Menu {
     let m = &ctx.msgs;
     let language =
         Item::new(m.get("settings.ui.language")).detail(meaning(ctx, ctx.config.language));
-    let state = if ctx.config.update_check() {
+    let state = if crate::update::enabled(ctx) {
         m.get("settings.ui.on")
     } else {
         m.get("settings.ui.off")

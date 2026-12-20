@@ -280,6 +280,7 @@
 "doctor.accounts_none" = "No agency accounts yet: add them with /accounts."
 "update.newer" = "XSpace {version} is out; this is {current}. To update: {command}"
 "doctor.update_off" = "Updates: the daily check is off."
+"doctor.update_unreadable" = "Updates: not checked while the settings file can't be read."
 "doctor.update_never" = "Updates: no answer from GitHub yet; the shell asks once a day."
 "doctor.update_latest" = "Updates: the latest release is {version}, as of {date}."
 "doctor.update_none" = "Updates: GitHub had no release yet, as of {date}."

@@ -280,6 +280,7 @@
 "doctor.accounts_none" = "Belum ada akun agency: tambahkan lewat /accounts."
 "update.newer" = "XSpace {version} sudah tersedia; yang ini {current}. Cara memperbarui: {command}"
 "doctor.update_off" = "Pembaruan: pengecekan harian dimatikan."
+"doctor.update_unreadable" = "Pembaruan: tidak dicek selama berkas pengaturan tidak bisa dibaca."
 "doctor.update_never" = "Pembaruan: belum ada jawaban dari GitHub; shell bertanya sekali sehari."
 "doctor.update_latest" = "Pembaruan: rilis terbaru {version}, per {date}."
 "doctor.update_none" = "Pembaruan: GitHub belum punya rilis, per {date}."

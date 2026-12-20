@@ -14,7 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use xspace_core::{paths, time};
+use xspace_core::{config::LoadStatus, paths, time};
 use xspace_upload::release;
 
 use crate::{
@@ -62,11 +62,18 @@ impl Check {
     /// What to show once the check is done, maybe nothing. None until then.
     pub fn poll(&self, ctx: &Ctx) -> Option<Output> {
         match self.done.try_recv() {
+            Ok(_) if !enabled(ctx) => Some(Vec::new()),
             Ok(latest) => Some(notice(ctx, latest.as_deref()).into_iter().collect()),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Vec::new()),
         }
     }
+}
+
+/// Whether the shell may ask GitHub: on unless turned off, and off while the
+/// settings file can't be read, since it may say off.
+pub fn enabled(ctx: &Ctx) -> bool {
+    !matches!(ctx.config_status, LoadStatus::Unreadable(_)) && ctx.config.update_check()
 }
 
 /// At the shell's start: what a check under a day old found, or a check to
@@ -86,7 +93,7 @@ fn start_with(
     let Some(dir) = ctx.dir.clone() else {
         return (Vec::new(), None);
     };
-    if !ctx.config.update_check() {
+    if !enabled(ctx) {
         return (Vec::new(), None);
     }
     let seen = Seen::read(&dir);
@@ -157,6 +164,9 @@ fn how(exe: Option<&Path>) -> &'static str {
 pub fn doctor(ctx: &Ctx) -> OutLine {
     let m = &ctx.msgs;
     let seen = match &ctx.dir {
+        _ if matches!(ctx.config_status, LoadStatus::Unreadable(_)) => {
+            return out(Tone::Dim, m.get("doctor.update_unreadable"));
+        }
         Some(dir) if ctx.config.update_check() => Seen::read(dir),
         _ => return out(Tone::Dim, m.get("doctor.update_off")),
     };
@@ -277,6 +287,26 @@ mod tests {
             assert!(said.is_empty() && check.is_none());
         }
         assert_eq!(doctor(&ctx).text, "Updates: the daily check is off.");
+        // Turned off while a check runs: what it hears isn't told.
+        let t = TempDir::new();
+        let mut ctx = super::tests::ctx(&t);
+        let (_, check) = start_with(&ctx, NOW, || Ok(Some("9.0.0".into())));
+        ctx.config.update = Some(Update { check: Some(false) });
+        assert!(settle(check, &ctx).is_empty());
+    }
+
+    #[test]
+    fn a_settings_file_that_cant_be_read_keeps_it_off() {
+        let t = TempDir::new();
+        let mut ctx = ctx(&t);
+        remember(&t, &known("9.0.0", 1));
+        ctx.config_status = LoadStatus::Unreadable("bad".into());
+        let (said, check) = start_with(&ctx, NOW, || panic!("asked"));
+        assert!(said.is_empty() && check.is_none());
+        assert_eq!(
+            doctor(&ctx).text,
+            "Updates: not checked while the settings file can't be read."
+        );
     }
 
     #[test]

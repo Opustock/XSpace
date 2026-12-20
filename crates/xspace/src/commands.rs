@@ -378,7 +378,7 @@ fn show_settings(ctx: &Ctx) -> Output {
         ),
         out(
             Tone::Plain,
-            if ctx.config.update_check() {
+            if crate::update::enabled(ctx) {
                 m.fmt(
                     "settings.update",
                     &[("value", "on"), ("meaning", m.get("settings.update_on"))],
