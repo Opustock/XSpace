@@ -106,6 +106,10 @@ async fn the_most_connections_are_allowed() {
 }
 
 async fn until(run: &Running, done: impl Fn(&Event) -> bool) -> Vec<Event> {
+    until_within(run, Duration::from_secs(30), done).await
+}
+
+async fn until_within(run: &Running, limit: Duration, done: impl Fn(&Event) -> bool) -> Vec<Event> {
     let mut events = vec![];
     let wait = async {
         loop {
@@ -122,7 +126,7 @@ async fn until(run: &Running, done: impl Fn(&Event) -> bool) -> Vec<Event> {
             }
         }
     };
-    if timeout(Duration::from_secs(30), wait).await.is_err() {
+    if timeout(limit, wait).await.is_err() {
         panic!("timed out: {events:?}");
     }
     events
@@ -1246,27 +1250,10 @@ async fn a_trickling_transfer_is_only_marked_unless_restarts_are_on() {
     );
 }
 
-/// Read the events until `Finished`, for uploads that take longer than
-/// `until` allows.
-async fn drain(run: &Running, limit: Duration) -> Vec<Event> {
-    let mut events = vec![];
-    let wait = async {
-        loop {
-            match run.events.try_recv() {
-                Ok(Event::Finished) => return,
-                Ok(event) => events.push(event),
-                Err(mpsc::TryRecvError::Empty) => sleep(Duration::from_millis(5)).await,
-                Err(mpsc::TryRecvError::Disconnected) => panic!("upload ended early"),
-            }
-        }
-    };
-    timeout(limit, wait).await.expect("timed out");
-    events
-}
-
 /// How fast files go out over loopback, to compare builds, such as musl's
-/// against glibc's. Client and servers share the process, so this is an
-/// upper bound, not what an agency sees.
+/// against glibc's. Client and servers share the process and its C library,
+/// so a slower allocator slows both ends: the gap between builds is an upper
+/// bound, and neither rate is what an agency sees.
 #[tokio::test]
 #[ignore = "a measurement: run it alone, in a release build, with --ignored --nocapture"]
 async fn loopback_rate() {
@@ -1295,13 +1282,20 @@ async fn loopback_rate() {
                 ),
                 _ => batch.ssh(ssh.port, Options::default()),
             };
-            let events = drain(&run, Duration::from_secs(600)).await;
+            let events = until_within(&run, Duration::from_secs(300), |e| {
+                matches!(e, Event::Finished)
+            })
+            .await;
             let took = started.elapsed().as_secs_f64();
-            let sent = results(&events)
-                .iter()
-                .filter(|(.., reason)| matches!(*reason, "sent" | "verified"))
-                .count();
-            assert_eq!(sent, FILES, "{events:?}");
+            let results = results(&events);
+            // A retried file adds time without adding size.
+            assert!(
+                results.len() == FILES
+                    && results
+                        .iter()
+                        .all(|&(.., attempt, reason)| attempt == 1 && reason == "sent"),
+                "{events:?}"
+            );
             rates.push((FILES * MIB) as f64 / took);
         }
         let shown: Vec<String> = rates.iter().map(|r| format!("{r:.1}")).collect();
