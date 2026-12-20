@@ -153,6 +153,16 @@ impl Store for NoStore {
 mod tests {
     use super::*;
 
+    // `has` searches through keyring-core's default store, which keyring sets
+    // up. With two copies of keyring-core, it would never be set. Building the
+    // store doesn't reach the Keychain.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_password_lookup_shares_keyrings_store() {
+        assert!(keyring::Entry::store_status().is_ok());
+        assert!(keyring_core::get_default_store().is_some());
+    }
+
     #[test]
     fn a_memory_store_keeps_and_forgets() {
         let store = MemoryStore::default();

@@ -22,5 +22,6 @@ sys-locale = "0.3.2"
 toml = "1.2.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# For finding a password without opening it; keyring's own Entry can't.
+# For finding a password without opening it, which keyring's own Entry can't.
+# Keep it at the version keyring uses: the store keyring sets up lives there.
 keyring-core = "1.1.0"

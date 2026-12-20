@@ -346,7 +346,7 @@ mod tests {
         ui::tests::{TempDir, key, text_of},
     };
     use xspace_core::{
-        config::Account,
+        config::{self, Account},
         credentials::{MemoryStore, Store},
         paths,
     };
@@ -409,12 +409,12 @@ mod tests {
         panel.on_key(&mut c, key(KeyCode::Enter));
         let actions = shown(&panel, &c);
         assert!(actions.contains("Try logging in"), "{actions}");
-        let (doctor, _) = crate::commands::doctor(&c, true);
-        let doctor: Vec<_> = doctor.iter().map(|line| line.text.as_str()).collect();
-        assert!(
-            doctor.iter().any(|l| l.contains("Vecteezy (saved)")),
-            "{doctor:?}"
-        );
+        assert!(!actions.contains("no password"), "{actions}");
+        // An empty password field keeps the saved password, still unopened.
+        let vecteezy = &AGENCIES[3];
+        config::save(&t.0, &c.config).unwrap();
+        let saved = accounts::save(&mut c, vecteezy, "someone", "", "", false);
+        assert!(matches!(saved, Ok(accounts::Saved::Stored)), "{saved:?}");
     }
 
     #[test]
