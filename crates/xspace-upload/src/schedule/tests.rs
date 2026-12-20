@@ -93,6 +93,18 @@ fn serial() -> Options {
     }
 }
 
+#[tokio::test]
+async fn the_most_connections_are_allowed() {
+    let batch = Batch::new(&[("one.mp4", 3)]);
+    let server = SftpServer::start(SftpBehavior::default()).await;
+    let options = Options {
+        connections: MAX_CONNECTIONS,
+        ..Options::default()
+    };
+    let events = finish(&batch.ssh(server.port, options)).await;
+    assert_eq!(results(&events), [("adobe", 0, 1, "sent")]);
+}
+
 async fn until(run: &Running, done: impl Fn(&Event) -> bool) -> Vec<Event> {
     let mut events = vec![];
     let wait = async {

@@ -15,7 +15,7 @@ use xspace_upload::{
     agency::find,
     ftps::TlsVersion,
     record::Status,
-    schedule::{Event, Failure, Outcome, State, Stop},
+    schedule::{Event, Failure, MAX_CONNECTIONS, Outcome, State, Stop},
     testing::{PASSWORD, SftpBehavior, SftpServer, USER},
 };
 
@@ -627,6 +627,16 @@ fn preview_cancel_invalid_source_and_missing_account_do_not_open_passwords() {
         assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
     }
     assert!(!paths::uploads_dir(&t.0).exists());
+}
+
+#[test]
+fn the_most_connections_are_allowed() {
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let mut ctx = context(&t, 1, "en_US");
+    ctx.config.upload.as_mut().unwrap().connections = Some(MAX_CONNECTIONS);
+    let w = review(&ctx, &t);
+    assert!(send::prepare(&ctx, w.plan.as_ref().unwrap()).is_ok());
 }
 
 #[test]
