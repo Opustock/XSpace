@@ -192,6 +192,7 @@ pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
             ],
         ),
     )];
+    o.push(crate::update::doctor(ctx));
     let mut problems = 0;
 
     match &ctx.dir {

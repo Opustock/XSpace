@@ -44,6 +44,11 @@ pub fn known_hosts_file(dir: &Path) -> PathBuf {
     dir.join("known_hosts")
 }
 
+/// When the shell last asked for the latest release, and what it heard.
+pub fn update_file(dir: &Path) -> PathBuf {
+    dir.join("update.json")
+}
+
 /// A path as XSpace shows it, with the home folder written as `~`, so the
 /// account's name stays off screenshots and bug reports.
 pub fn display(path: &Path) -> String {

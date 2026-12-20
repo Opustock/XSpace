@@ -14,6 +14,7 @@ mod reasons;
 mod settings_ui;
 mod shell;
 mod ui;
+mod update;
 mod upload;
 mod upload_ui;
 

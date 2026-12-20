@@ -5,8 +5,9 @@
 //! The upload tool: which agencies XSpace sends to and what they take
 //! (`agency`), the files chosen for an upload (`scan`, `header`), what each
 //! agency would get (`preview`), the transfers (`ftps` over `tls`, `sftp`
-//! with `known_hosts`, both over `net`), trying an account (`check`) and
-//! scheduling and recording uploads (`schedule`, `record`).
+//! with `known_hosts`, both over `net`), trying an account (`check`),
+//! scheduling and recording uploads (`schedule`, `record`), and asking
+//! GitHub for the latest release of XSpace (`release`).
 //! Nothing here prints; the shell and the command line show the results.
 
 pub mod agency;
@@ -17,6 +18,7 @@ pub mod known_hosts;
 pub mod net;
 pub mod preview;
 pub mod record;
+pub mod release;
 pub mod scan;
 pub mod schedule;
 pub mod sftp;

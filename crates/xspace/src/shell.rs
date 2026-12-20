@@ -39,6 +39,7 @@ use crate::{
     dialog::Dialog,
     output::{self, Output},
     ui::{self, Input, Styles, View},
+    update,
 };
 
 /// The input box: one line of input between two borders.
@@ -377,6 +378,8 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
     let mut height = area_height(&state);
     let mut term = open_terminal(height)?;
     welcome(&mut term, ctx, color)?;
+    let (said, mut check) = update::start(ctx);
+    show(&mut term, &said, color)?;
     let mut armed = false;
     loop {
         let size = term.size()?;
@@ -390,16 +393,20 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
             None => term.draw(|frame| render(frame, &state, ctx, color))?,
         };
         // Wake up now and then to let the "press Ctrl+C again" hint expire,
-        // and to follow a dialog that waits on the network.
+        // and to follow a dialog, or the update check, waiting on the network.
         while !event::poll(Duration::from_millis(250))? {
             if armed && !state.exit_armed() {
                 break;
             }
-            if dialog.as_ref().is_some_and(Dialog::busy) {
+            if dialog.as_ref().is_some_and(Dialog::busy) || check.is_some() {
                 break;
             }
         }
         armed = state.exit_armed();
+        if let Some(said) = check.as_ref().and_then(|c| c.poll(ctx)) {
+            check = None;
+            show(&mut term, &said, color)?;
+        }
         if let Some(open) = dialog.as_mut() {
             let step = open.tick(ctx);
             if step.close {

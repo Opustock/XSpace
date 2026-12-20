@@ -50,6 +50,16 @@ pub struct Config {
     pub accounts: BTreeMap<String, Account>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upload: Option<Upload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<Update>,
+}
+
+impl Config {
+    /// Whether the shell may ask once a day for a newer version. On unless
+    /// turned off.
+    pub fn update_check(&self) -> bool {
+        self.update.as_ref().and_then(|u| u.check).unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +69,12 @@ pub struct Upload {
     /// Restart a transfer that has slowed to a trickle. Off when None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restart_slow: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Update {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +103,7 @@ const HEADER: &str = "\
 # Passwords are never kept here: they're in the system's credential store.
 # [upload]: connections per agency (default 4, at most 8), and restart_slow = true to restart
 # transfers that slow to a trickle (off by default).
+# [update]: check = false stops the shell from asking GitHub once a day for a newer version.
 
 ";
 
@@ -163,6 +180,21 @@ mod tests {
             (upload.connections, upload.restart_slow),
             (Some(2), Some(true))
         );
+    }
+
+    #[test]
+    fn the_update_check_is_on_unless_turned_off() {
+        let t = TempDir::new();
+        assert!(load(&t.0).0.update_check());
+        fs::write(paths::config_file(&t.0), "[update]\ncheck = false\n").unwrap();
+        assert!(!load(&t.0).0.update_check());
+        update(&t.0, |c| c.language = LanguageSetting::Id).unwrap();
+        assert!(
+            !load(&t.0).0.update_check(),
+            "kept when saving something else"
+        );
+        fs::write(paths::config_file(&t.0), "[update]\n").unwrap();
+        assert!(load(&t.0).0.update_check());
     }
 
     #[test]
