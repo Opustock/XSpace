@@ -20,12 +20,14 @@ use xspace_upload::release;
 use crate::{
     context::Ctx,
     output::{OutLine, Output, Tone, out},
-    upload,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long the shell waits for GitHub's answer.
 const LIMIT: Duration = Duration::from_secs(5);
+/// Where the README says how to install, which is also how to update. A
+/// link stays whole where a long command would be broken across lines.
+const INSTALL: &str = "https://github.com/Opustock/XSpace#install";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Around the year 5000: past any real clock, and far from overflowing.
 const MAX_MS: i64 = 100_000_000_000_000;
@@ -151,34 +153,34 @@ fn start_with(
 fn notice(ctx: &Ctx, latest: Option<&str>) -> Option<OutLine> {
     let latest = latest.filter(|latest| release::newer(latest, VERSION))?;
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+    let key = if brewed(exe.as_deref()) {
+        "update.brew"
+    } else {
+        "update.script"
+    };
     let text = ctx.msgs.fmt(
-        "update.newer",
-        &[
-            ("version", latest),
-            ("current", VERSION),
-            ("command", how(exe.as_deref())),
-        ],
+        key,
+        &[("version", latest), ("current", VERSION), ("url", INSTALL)],
     );
     Some(out(Tone::Warn, text))
 }
 
-/// Homebrew's command for a binary that Homebrew installed, else the install
-/// script's, which takes the latest release.
-fn how(exe: Option<&Path>) -> &'static str {
-    // Homebrew keeps each formula under Cellar/<name>, whatever its prefix.
-    let brewed = exe.is_some_and(|exe| {
+/// A binary that Homebrew installed: it keeps each formula under
+/// Cellar/<name>, whatever its prefix.
+fn brewed(exe: Option<&Path>) -> bool {
+    exe.is_some_and(|exe| {
         let parts: Vec<_> = exe.components().map(|c| c.as_os_str()).collect();
         parts
             .windows(2)
             .any(|w| w[0] == "Cellar" && w[1] == "xspace")
-    });
-    if brewed {
-        "brew upgrade xspace"
-    } else if cfg!(windows) {
-        "irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | iex"
-    } else {
-        "curl -LsSf https://github.com/Opustock/XSpace/releases/latest/download/install.sh | sh"
-    }
+    })
+}
+
+/// A day as `2026-12-20`: the minute a shell started isn't for a pasted
+/// report.
+fn day(ms: i64) -> String {
+    let c = time::civil(ms.div_euclid(1000));
+    format!("{:04}-{:02}-{:02}", c.year, c.month, c.day)
 }
 
 /// What the shell's last check heard, for `/doctor`, which never asks GitHub
@@ -198,7 +200,7 @@ pub fn doctor(ctx: &Ctx) -> OutLine {
     if let Some(line) = notice(ctx, seen.latest()) {
         return line;
     }
-    let date = upload::date(seen.answered_ms);
+    let date = day(seen.answered_ms);
     match seen.latest() {
         Some(latest) => out(
             Tone::Ok,
@@ -257,7 +259,9 @@ mod tests {
         let (said, check) = start_with(&ctx, NOW, || Ok(Some("9.0.0".into())));
         assert!(said.is_empty());
         let said = settle(check, &ctx);
-        let start = format!("XSpace 9.0.0 is out; this is {VERSION}. To update: ");
+        let start = format!(
+            "XSpace 9.0.0 is out; this is {VERSION}. To update, run the install command again: {INSTALL}"
+        );
         assert!(said[0].text.starts_with(&start), "{}", said[0].text);
         assert_eq!(said[0].tone, Tone::Warn);
         // Within a day it's told again from what was heard, without asking.
@@ -398,7 +402,7 @@ mod tests {
         remember(&t, &known(VERSION, 1));
         assert_eq!(
             doctor(&ctx).text,
-            format!("Updates: the latest release is {VERSION}, as of 1970-01-01 00:00 UTC.")
+            format!("Updates: the latest release is {VERSION}, as of 1970-01-01.")
         );
         remember(&t, &known("9.0.0", 1));
         assert!(doctor(&ctx).text.starts_with("XSpace 9.0.0 is out"));
@@ -411,20 +415,26 @@ mod tests {
         );
         assert_eq!(
             doctor(&ctx).text,
-            "Updates: GitHub had no release yet, as of 1970-01-02 00:00 UTC."
+            "Updates: GitHub had no release yet, as of 1970-01-02."
         );
     }
 
     #[test]
     fn homebrew_installs_are_updated_with_brew() {
-        let brewed = PathBuf::from("/opt/homebrew/Cellar/xspace/0.1.0/bin/xspace");
-        assert_eq!(how(Some(&brewed)), "brew upgrade xspace");
-        let script = how(Some(Path::new("/srv/bin/xspace")));
+        let cellar = PathBuf::from("/opt/homebrew/Cellar/xspace/0.1.0/bin/xspace");
+        assert!(brewed(Some(&cellar)));
+        for other in ["/srv/bin/xspace", "/srv/Cellar/other/bin/xspace"] {
+            assert!(!brewed(Some(Path::new(other))), "{other}");
+        }
+        assert!(!brewed(None));
+        let t = TempDir::new();
+        let ctx = ctx(&t);
+        let said = notice(&ctx, Some("9.0.0")).unwrap().text;
+        assert!(said.ends_with(&format!(": {INSTALL}")), "{said}");
         assert!(
-            script.contains("/releases/latest/download/install."),
-            "{script}"
+            ctx.msgs
+                .get("update.brew")
+                .ends_with(": brew upgrade xspace")
         );
-        assert_eq!(how(None), script);
-        assert_eq!(how(Some(Path::new("/srv/Cellar/other/bin/xspace"))), script);
     }
 }
