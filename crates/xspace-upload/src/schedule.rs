@@ -172,11 +172,11 @@ impl Failure {
     fn file_specific(&self) -> bool {
         match self {
             Self::Source(_) | Self::Changed | Self::Exists => true,
-            // The file changed, or couldn't be read, while it was being sent.
+            // The file changed while it was being sent. A read error midway
+            // says more about the disk, and each costs an aborted upload.
             Self::Connection(error) => matches!(
                 error.as_ref(),
-                check::Error::Ftps(ftps::Error::Source(_) | ftps::Error::Changed)
-                    | check::Error::Sftp(sftp::Error::Source(_) | sftp::Error::Changed)
+                check::Error::Ftps(ftps::Error::Changed) | check::Error::Sftp(sftp::Error::Changed)
             ),
             _ => false,
         }
