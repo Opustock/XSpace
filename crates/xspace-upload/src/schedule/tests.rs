@@ -1111,7 +1111,9 @@ async fn one_trickling_connection_is_replaced_while_its_peer_finishes() {
 
 #[tokio::test]
 async fn a_trickling_transfer_is_only_marked_unless_restarts_are_on() {
-    let batch = Batch::new(&[("a.mp4", 4 << 20), ("b.mp4", 3 << 20)]);
+    // Big enough that the rule calls for a restart whenever it finds the
+    // file slow, however long b took on a busy machine.
+    let batch = Batch::new(&[("a.mp4", 16 << 20), ("b.mp4", 3 << 20)]);
     let server = SftpServer::start(SftpBehavior {
         write_pause: Some(Duration::from_millis(300)),
         faults: Some(1),
@@ -1135,8 +1137,8 @@ async fn a_trickling_transfer_is_only_marked_unless_restarts_are_on() {
         )
     })
     .await;
-    // A restart would clean up and announce its retry within about 1 s.
-    let quiet = tokio::time::Instant::now() + Duration::from_secs(4);
+    // A restart would clean up and announce its retry within about 2 s.
+    let quiet = tokio::time::Instant::now() + Duration::from_secs(6);
     let mut finished = false;
     while tokio::time::Instant::now() < quiet && !finished {
         match run.events.try_recv() {
