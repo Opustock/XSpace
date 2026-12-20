@@ -1,0 +1,27 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+#
+# cargo-about's settings for THIRD_PARTY_LICENSES.html, which the release workflow puts in every archive. A crate
+# under any other license fails the release until it has been checked. deny.toml allows the same licenses: change
+# both together.
+
+# In order of preference, for crates that offer a choice. Apache-2.0 comes first because it needs no copyright
+# line, which the MIT text of several crates lacks: the Windows crates indent theirs past recognition, and some
+# crates ship no license file at all.
+accepted = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Zlib", "Unicode-3.0", "MPL-2.0"]
+# The release targets.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
+# Only what goes into the program.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# XSpace's own crates.
+private = { ignore = true }
+# License files sit at a crate's root. Scanning every file takes eight times as long and only adds the headers of
+# ring's source files, which its root files already cover.
+max-depth = 1
