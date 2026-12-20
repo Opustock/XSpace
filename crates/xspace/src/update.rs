@@ -7,7 +7,7 @@
 //! itself: the line says how to update.
 
 use std::{
-    fs,
+    fs, io,
     path::Path,
     sync::mpsc::{self, TryRecvError},
     time::Duration,
@@ -27,6 +27,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long the shell waits for GitHub's answer.
 const LIMIT: Duration = Duration::from_secs(5);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Around the year 5000: past any real clock, and far from overflowing.
+const MAX_MS: i64 = 100_000_000_000_000;
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,11 +42,23 @@ struct Seen {
 }
 
 impl Seen {
+    /// What the file says, or nothing when it says something no clock could.
     fn read(dir: &Path) -> Seen {
-        fs::read(paths::update_file(dir))
+        let seen: Seen = fs::read(paths::update_file(dir))
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let real = |ms: i64| (0..=MAX_MS).contains(&ms);
+        if real(seen.asked_ms) && real(seen.answered_ms) {
+            seen
+        } else {
+            Seen::default()
+        }
+    }
+
+    fn write(&self, dir: &Path) -> io::Result<()> {
+        let data = serde_json::to_vec(self).map_err(io::Error::other)?;
+        paths::write_private(&paths::update_file(dir), &data)
     }
 
     /// Only a version: the file may have been edited.
@@ -98,29 +112,37 @@ fn start_with(
     }
     let seen = Seen::read(&dir);
     // A clock set back makes the last check look recent: then it's asked again.
-    if (0..DAY_MS).contains(&(now - seen.asked_ms)) {
+    if (0..DAY_MS).contains(&now.saturating_sub(seen.asked_ms)) {
         return (notice(ctx, seen.latest()).into_iter().collect(), None);
+    }
+    // Counted before asking, so neither a shell closed at once nor one
+    // started meanwhile asks again within the day; and never asked when it
+    // can't be counted.
+    let asked = Seen {
+        asked_ms: now,
+        ..seen
+    };
+    if asked.write(&dir).is_err() {
+        return (notice(ctx, asked.latest()).into_iter().collect(), None);
     }
     let (send, done) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("xspace-update".to_owned())
         .spawn(move || {
-            let seen = match ask() {
-                Ok(latest) => Seen {
-                    asked_ms: now,
-                    answered_ms: now,
-                    latest,
-                },
+            let latest = match ask() {
+                Ok(latest) => {
+                    let heard = Seen {
+                        asked_ms: now,
+                        answered_ms: now,
+                        latest,
+                    };
+                    let _ = heard.write(&dir);
+                    heard.latest
+                }
                 // What was known stays, so a day offline hides no newer version.
-                Err(_) => Seen {
-                    asked_ms: now,
-                    ..seen
-                },
+                Err(_) => asked.latest,
             };
-            if let Ok(data) = serde_json::to_vec(&seen) {
-                let _ = paths::write_private(&paths::update_file(&dir), &data);
-            }
-            let _ = send.send(seen.latest().map(str::to_owned));
+            let _ = send.send(latest.filter(|v| release::is_version(v)));
         });
     (Vec::new(), spawned.ok().map(|_| Check { done }))
 }
@@ -274,6 +296,48 @@ mod tests {
         let (_, check) = start_with(&ctx, NOW - HOUR, || Ok(None));
         assert!(settle(check, &ctx).is_empty());
         assert_eq!(Seen::read(&t.0).latest, None);
+    }
+
+    #[test]
+    fn a_check_is_counted_before_it_asks() {
+        let t = TempDir::new();
+        let ctx = ctx(&t);
+        let (release, gate) = mpsc::channel::<()>();
+        let (_, first) = start_with(&ctx, NOW, move || {
+            let _ = gate.recv();
+            Ok(Some("9.0.0".into()))
+        });
+        assert_eq!(Seen::read(&t.0).asked_ms, NOW);
+        let (_, second) = start_with(&ctx, NOW + 60_000, || panic!("asked twice"));
+        assert!(second.is_none());
+        drop(release);
+        assert!(settle(first, &ctx)[0].text.contains("9.0.0"));
+        // Where it can't be counted, it isn't asked.
+        let t = TempDir::new();
+        fs::create_dir(paths::update_file(&t.0)).unwrap();
+        let ctx = super::tests::ctx(&t);
+        assert!(start_with(&ctx, NOW, || panic!("asked")).1.is_none());
+    }
+
+    #[test]
+    fn times_no_clock_could_give_are_ignored() {
+        let t = TempDir::new();
+        let ctx = ctx(&t);
+        remember(
+            &t,
+            &Seen {
+                asked_ms: i64::MIN,
+                answered_ms: i64::MAX,
+                latest: Some("9.0.0".into()),
+            },
+        );
+        assert_eq!(
+            doctor(&ctx).text,
+            "Updates: no answer from GitHub yet; the shell asks once a day."
+        );
+        let (said, check) = start_with(&ctx, NOW, || Ok(None));
+        assert!(said.is_empty());
+        assert!(settle(check, &ctx).is_empty());
     }
 
     #[test]
