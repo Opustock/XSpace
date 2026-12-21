@@ -14,8 +14,9 @@
 #       Runs a built binary and checks what it links to. Prints a line for the run's summary.
 #   scripts/release.sh package <version> <binaries> <licenses> <out>
 #       Packs each <binaries>/bin-<target>/xspace (xspace.exe for Windows) with the license files and the
-#       <licenses> page into <out>/xspace-<version>-<target>.tar.gz, or .zip for Windows, then lists their
-#       checksums in <out>/SHA256SUMS. The same files give the same archives. Needs GNU tar and touch.
+#       <licenses> page into <out>/xspace-<version>-<target>.tar.gz, or .zip for Windows, writes the version into
+#       copies of install/install.sh and install.ps1 there, then lists the checksums of them all in <out>/SHA256SUMS.
+#       The same files give the same archives. Needs GNU tar and touch.
 set -euo pipefail
 export LC_ALL=C
 
@@ -145,7 +146,12 @@ package() {
         count=$((count + 1))
     done
     ((count > 0)) || die "There are no binaries in $bins."
-    (cd "$out" && sha256sum xspace-* > SHA256SUMS)
+    # Each release's install scripts install that release.
+    for name in install.sh install.ps1; do
+        [[ $(grep -c '@VERSION@' "install/$name") == 1 ]] || die "install/$name should say @VERSION@ once."
+        sed "s/@VERSION@/$version/" "install/$name" > "$out/$name"
+    done
+    (cd "$out" && sha256sum xspace-* install.sh install.ps1 > SHA256SUMS)
     ls -l "$out"
 }
 

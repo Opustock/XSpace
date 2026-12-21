@@ -34,3 +34,5 @@ All notable changes to XSpace are recorded here. The format follows
 - `/upload` keeps responding while it reads a large folder, and Esc cancels adding one that takes too long.
 - The shell says when a newer version is out and how to update, asking GitHub at most once a day; `/settings` turns
   this off.
+- One command installs or updates XSpace on macOS, Linux and Windows, after checking the download against the
+  release's checksums.

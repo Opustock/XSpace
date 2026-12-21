@@ -208,10 +208,10 @@ jobs:
           name: notes
           path: notes
 
-      # Checked with: gh attestation verify <archive> -R Opustock/XSpace
+      # Checked with: gh attestation verify <file> -R Opustock/XSpace
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/xspace-*
+          subject-path: dist/*
 
       - name: Draft the release
         run: |
