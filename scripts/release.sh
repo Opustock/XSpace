@@ -374,6 +374,20 @@ try_install() {
         expect "while it runs: replaced" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
     fi
 
+    # Under sudo the installer stops, since the user's home would get files only root can change. Plain root, as in
+    # a container, installs.
+    mkdir -p "$scratch/root"
+    printf '#!/bin/sh\necho 0\n' > "$scratch/root/id"
+    chmod 755 "$scratch/root/id"
+    home=$scratch/home-sudo
+    mkdir "$home"
+    expect "sudo: refused" not installs "$home" sh good PATH="$scratch/root:$system_path" SUDO_USER=someone
+    expect "sudo: says why" grep -q "without sudo" "$scratch/said"
+    expect "sudo: changes nothing" test -z "$(ls -A "$home")"
+    home=$scratch/home-root
+    mkdir "$home"
+    expect "root: installs" installs "$home" sh good SHELL=/bin/sh PATH="$scratch/root:$system_path"
+
     # Systems it turns away, before downloading anything.
     for item in "Darwin x86_64 0:Apple silicon" "Linux riscv64 :Linux on riscv64" \
         "MINGW64_NT-10.0 x86_64 :from PowerShell" "FreeBSD amd64 :for FreeBSD"; do

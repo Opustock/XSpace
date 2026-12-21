@@ -107,6 +107,10 @@ main() {
     *@*) fail "This copy of the script isn't from a release. Use the command at $site#install" ;;
     esac
     [ -n "${HOME:-}" ] || fail "HOME isn't set."
+    # Under sudo, files in the user's home would end up root's, and later updates couldn't replace them.
+    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        fail "Run it without sudo: XSpace installs into your own home folder."
+    fi
     need curl
     need tar
     if ! command -v sha256sum > /dev/null 2>&1 && ! command -v shasum > /dev/null 2>&1; then
