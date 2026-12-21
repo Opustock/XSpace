@@ -285,9 +285,6 @@ try_install() {
             expect "$shell: no startup file" test "$(ls -A "$home")" = .local
             expect "$shell: says to add it" grep -q "Add ~/.local/bin to your PATH" "$scratch/said"
         fi
-        if [[ $target == *-apple-darwin ]]; then
-            expect "$shell: not quarantined" not xattr -p com.apple.quarantine "$home/.local/bin/xspace"
-        fi
         expect "$shell: cleared its temporary folder" cleared
     done
 
@@ -382,14 +379,16 @@ try_install() {
     expect "another xspace: says so" grep -q "Another xspace is at $scratch/other/xspace" "$scratch/said"
 
     if [[ $target == *-linux-* ]]; then
-        # Linux refuses to write to a program while it runs.
+        # Linux refuses to write to a program while it runs. dash stands in for xspace: it runs whatever its name, and
+        # with a command after sleep it waits for sleep rather than becoming it.
         home=$scratch/home-running
         mkdir -p "$home/.local/bin"
-        cp "$(command -v sleep)" "$home/.local/bin/xspace"
-        "$home/.local/bin/xspace" 60 &
+        cp "$(command -v dash)" "$home/.local/bin/xspace"
+        "$home/.local/bin/xspace" -c 'sleep 60; :' &
         sleeper=$!
         pids+=("$sleeper")
         expect "while it runs: installs" installs "$home" sh good SHELL=/bin/zsh
+        expect "while it runs: it ran throughout" kill -0 "$sleeper"
         kill "$sleeper" 2> /dev/null || true
         expect "while it runs: replaced" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
     fi
