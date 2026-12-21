@@ -122,8 +122,10 @@ main() {
     bin=$HOME/.local/bin
     doc=$HOME/.local/share/doc/xspace
 
-    tmp=$(mktemp -d) || fail "Couldn't make a temporary folder."
+    # With a template, since macOS's mktemp ignores TMPDIR without one.
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/xspace.XXXXXX") || fail "Couldn't make a temporary folder."
     trap 'rm -rf "$tmp" "$bin/.xspace.new"' EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
@@ -162,7 +164,7 @@ main() {
             next="Add $(show "$bin") to your PATH, then run: xspace"
         elif grep -qxF "$line" "$rc" 2> /dev/null; then
             next="Open a new terminal, then run: xspace"
-        elif printf '\n# Added by the XSpace installer\n%s\n' "$line" >> "$rc" 2> /dev/null; then
+        elif { printf '\n# Added by the XSpace installer\n%s\n' "$line" >> "$rc"; } 2> /dev/null; then
             next="Added $(show "$bin") to PATH in $(show "$rc"). Open a new terminal, then run: xspace"
         else
             next="Couldn't write to $(show "$rc"). Add $(show "$bin") to your PATH, then run: xspace"

@@ -198,8 +198,13 @@ installs() {
     local home=$1 sh=$2 where=$3
     shift 3
     curl -fsSL "$base/$where/install.sh" |
-        env -i HOME="$home" PATH="$system_path" SHELL=/bin/sh XSPACE_INSTALL_URL="$base/$where" "$@" "$sh" \
-            > "$scratch/said" 2>&1
+        env -i HOME="$home" PATH="$system_path" SHELL=/bin/sh TMPDIR="$scratch/tmp" XSPACE_INSTALL_URL="$base/$where" \
+            "$@" "$sh" > "$scratch/said" 2>&1
+}
+
+# Whether the installer cleared away the temporary folder it made.
+cleared() {
+    [[ -z $(ls -A "$scratch/tmp") ]]
 }
 
 # Stops with what the installer said when the command fails.
@@ -261,6 +266,7 @@ try_install() {
     cp "$dist/install.sh" "$dist/$archive" "$scratch/web/unlisted/"
     grep -v -F "$archive" "$dist/SHA256SUMS" > "$scratch/web/unlisted/SHA256SUMS" || true
     serve "$scratch/web"
+    mkdir "$scratch/tmp"
 
     # A new install for each kind of login shell. fish isn't one the script writes to.
     for item in zsh:.zshrc bash:$rc_bash sh:.profile fish:; do
@@ -282,6 +288,7 @@ try_install() {
         if [[ $target == *-apple-darwin ]]; then
             expect "$shell: not quarantined" not xattr -p com.apple.quarantine "$home/.local/bin/xspace"
         fi
+        expect "$shell: cleared its temporary folder" cleared
     done
 
     # Other shells running the script.
@@ -326,7 +333,16 @@ try_install() {
         expect "again: Keychain" grep -q "choose Always Allow" "$scratch/said"
     fi
 
+    home=$scratch/home-read-only
+    mkdir "$home"
+    touch "$home/.zshrc"
+    chmod 444 "$home/.zshrc"
+    expect "read-only .zshrc: installs" installs "$home" sh good SHELL=/bin/zsh
+    expect "read-only .zshrc: says so" grep -q "Couldn't write to ~/.zshrc. Add ~/.local/bin to your" "$scratch/said"
+    expect "read-only .zshrc: no shell error" not grep -q "Permission denied" "$scratch/said"
+
     # A download that fails changes nothing.
+    home=$scratch/home-zsh
     before=$(sha256 "$home/.local/bin/xspace")
     for item in "damaged:is damaged" "missing:Couldn't download" "unlisted:doesn't list"; do
         where=${item%%:*}
@@ -335,6 +351,7 @@ try_install() {
         expect "$where: keeps xspace" test "$(sha256 "$home/.local/bin/xspace")" = "$before"
         expect "$where: leaves nothing" test "$(ls -A "$home/.local/bin")" = xspace
         expect "$where: one PATH line" test "$(path_lines "$home/.zshrc")" = 1
+        expect "$where: cleared its temporary folder" cleared
     done
 
     # A download cut short runs nothing, wherever it breaks off.
