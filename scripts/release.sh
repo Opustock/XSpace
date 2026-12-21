@@ -24,7 +24,7 @@
 #       its own, so the real one is left alone. Prints a line for the run's summary.
 #   scripts/release.sh formula <version> <sums> [<url>]
 #       Prints the Homebrew formula for the archives that <sums> lists, as SHA256SUMS does, which are found at <url>:
-#       the release's downloads on GitHub unless it's given.
+#       the release's downloads on GitHub unless it's given. <sums> must list macOS's and both Linux archives.
 #   scripts/release.sh try-formula <dist>
 #       Installs the formula for <dist>, with file:// links to its archives, from a tap made for the purpose, then
 #       tests it, audits the formula as it will be published, and uninstalls it. It changes Homebrew, so it runs
@@ -445,7 +445,11 @@ formula() {
     mac=$(awk -v name="xspace-$version-aarch64-apple-darwin.tar.gz" '$2 == name { print $1 }' "$sums")
     x64=$(awk -v name="xspace-$version-x86_64-unknown-linux-musl.tar.gz" '$2 == name { print $1 }' "$sums")
     arm=$(awk -v name="xspace-$version-aarch64-unknown-linux-musl.tar.gz" '$2 == name { print $1 }' "$sums")
-    [[ -n $mac$x64$arm ]] || die "$sums lists no archive for macOS or Linux."
+    [[ -n $mac && -n $x64 && -n $arm ]] || die "$sums lacks macOS's or a Linux archive."
+    # The macOS archive is the formula's own url, which on_linux replaces. Homebrew's style checks keep url out of a
+    # top-level on_macos block; an on_arm block inside one would leave Intel Macs with "formula requires at least a
+    # URL" instead of depends_on's message; and OS.mac? reads the real system, so a Linux Homebrew that loads the
+    # formula as macOS, as it does when checking a tap, would find no url at all.
     cat << EOF
 # Copyright 2026 Debi Kurnia
 # SPDX-License-Identifier: GPL-3.0-only
@@ -455,36 +459,26 @@ formula() {
 class Xspace < Formula
   desc "Terminal workspace for microstock contributors"
   homepage "https://github.com/Opustock/XSpace"
+  url "$url/xspace-$version-aarch64-apple-darwin.tar.gz"
+  sha256 "$mac"
   license "GPL-3.0-only"
-EOF
-    if [[ -n $mac ]]; then
-        # Homebrew's style checks keep url out of a top-level on_macos block, and an on_arm block inside it would
-        # leave an Intel Mac with "formula requires at least a URL" instead of the message depends_on gives.
-        cat << EOF
-
-  if OS.mac?
-    url "$url/xspace-$version-aarch64-apple-darwin.tar.gz"
-    sha256 "$mac"
-  end
 
   on_macos do
     depends_on arch: :arm64
   end
+
+  on_linux do
+    on_arm do
+      url "$url/xspace-$version-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "$arm"
+    end
+
+    on_intel do
+      url "$url/xspace-$version-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "$x64"
+    end
+  end
 EOF
-    fi
-    if [[ -n $x64$arm ]]; then
-        printf '\n  on_linux do\n'
-        if [[ -n $x64 ]]; then
-            printf '    on_intel do\n      url "%s"\n      sha256 "%s"\n    end\n' \
-                "$url/xspace-$version-x86_64-unknown-linux-musl.tar.gz" "$x64"
-        fi
-        if [[ -n $x64 && -n $arm ]]; then echo; fi
-        if [[ -n $arm ]]; then
-            printf '    on_arm do\n      url "%s"\n      sha256 "%s"\n    end\n' \
-                "$url/xspace-$version-aarch64-unknown-linux-musl.tar.gz" "$arm"
-        fi
-        printf '  end\n'
-    fi
     cat << 'EOF'
 
   def install
@@ -528,9 +522,15 @@ try_formula() {
     esac
     mkdir -p "$scratch/archive"
     tar -xzf "$dist/xspace-$version-$target.tar.gz" -C "$scratch/archive"
+    # A formula names every target, and a run may build only some. Homebrew reads the other targets' lines without
+    # downloading them, so their archives get a stand-in checksum.
+    for each in aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        line=$(awk -v name="xspace-$version-$each.tar.gz" '$2 == name' "$dist/SHA256SUMS")
+        echo "${line:-$(printf '%064d' 0)  xspace-$version-$each.tar.gz}"
+    done > "$scratch/every-target"
 
     mkdir -p "$scratch/homebrew-tap/Formula"
-    formula "$version" "$dist/SHA256SUMS" "file://$dist" > "$scratch/homebrew-tap/Formula/xspace.rb"
+    formula "$version" "$scratch/every-target" "file://$dist" > "$scratch/homebrew-tap/Formula/xspace.rb"
     git -C "$scratch/homebrew-tap" init -q
     git -C "$scratch/homebrew-tap" add Formula
     git -C "$scratch/homebrew-tap" -c user.name=XSpace -c user.email=ci@example.com commit -q -m "xspace $version"
@@ -551,13 +551,7 @@ try_formula() {
     "$brew" test opustock/tap/xspace >&2
     took=$SECONDS
 
-    # The formula as it will be published, linking to the release on GitHub, and for every target, so that a
-    # run for Linux alone checks the macOS part too. The audit downloads nothing, so an archive this run didn't
-    # build gets a stand-in checksum.
-    for each in aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-        line=$(awk -v name="xspace-$version-$each.tar.gz" '$2 == name' "$dist/SHA256SUMS")
-        echo "${line:-$(printf '%064d' 0)  xspace-$version-$each.tar.gz}"
-    done > "$scratch/every-target"
+    # The formula as it will be published, linking to the release on GitHub.
     tapped=$("$brew" --repository opustock/tap)
     formula "$version" "$scratch/every-target" > "$tapped/Formula/xspace.rb"
     SECONDS=0
