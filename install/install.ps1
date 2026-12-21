@@ -24,6 +24,9 @@
     if ($version.Contains('@')) {
         throw "This copy of the script isn't from a release. Use the command at $site#install"
     }
+    if ($env:OS -ne 'Windows_NT') {
+        throw "On macOS and Linux, install XSpace with install.sh: see $site#install"
+    }
     if (-not [Environment]::Is64BitOperatingSystem) {
         throw 'XSpace needs 64-bit Windows.'
     }
@@ -46,7 +49,7 @@
             try {
                 Invoke-WebRequest -UseBasicParsing -Uri "$url/$name" -OutFile (Join-Path $tmp $name)
             } catch {
-                throw "Couldn't download $url/$name"
+                throw "Couldn't download $url/${name}: $($_.Exception.Message)"
             }
         }
         $want = $null
@@ -71,20 +74,33 @@
         }
 
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        # A running xspace.exe can be renamed but not overwritten. Old ones go once nothing runs them.
+        # Copies that an earlier install couldn't remove while they ran.
         Get-ChildItem -Path $dir -Filter 'xspace-*.old' | Remove-Item -Force -ErrorAction SilentlyContinue
-        $old = $null
-        if (Test-Path -Path $exe) {
-            $old = Join-Path $dir ('xspace-' + [Guid]::NewGuid().ToString('N') + '.old')
-            Move-Item -Path $exe -Destination $old
-        }
+        # The new program is copied in beside the old one first, so a copy that breaks off leaves the old one alone.
+        $new = "$exe.new"
         try {
-            Copy-Item -Path (Join-Path $src '*') -Destination $dir -Force
+            Copy-Item -Path (Join-Path $src '*') -Exclude 'xspace.exe' -Destination $dir -Force
+            Copy-Item -Path (Join-Path $src 'xspace.exe') -Destination $new -Force
         } catch {
-            if ($old -and -not (Test-Path -Path $exe)) {
-                Move-Item -Path $old -Destination $exe
+            $why = $_.Exception.Message
+            Remove-Item -Path $new -Force -ErrorAction SilentlyContinue
+            throw "Couldn't copy XSpace into ${dir}: $why"
+        }
+        # A running xspace.exe can be renamed but not overwritten, so it steps aside.
+        $old = $null
+        try {
+            if (Test-Path -Path $exe) {
+                $old = Join-Path $dir ('xspace-' + [Guid]::NewGuid().ToString('N') + '.old')
+                Move-Item -Path $exe -Destination $old
             }
-            throw "Couldn't install xspace.exe in $dir"
+            Move-Item -Path $new -Destination $exe
+        } catch {
+            $why = $_.Exception.Message
+            if ($old -and -not (Test-Path -Path $exe)) {
+                Move-Item -Path $old -Destination $exe -ErrorAction SilentlyContinue
+            }
+            Remove-Item -Path $new -Force -ErrorAction SilentlyContinue
+            throw "Couldn't install xspace.exe in ${dir}: $why"
         }
         if ($old) {
             Remove-Item -Path $old -Force -ErrorAction SilentlyContinue

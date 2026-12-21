@@ -3,9 +3,10 @@
 # Additional terms under GPL section 7 apply: see NOTICE.md.
 #
 # Tries <dist>\install.ps1, as packed, with the Windows archive in <dist>, served from a local web server, under
-# Windows PowerShell 5.1 and PowerShell 7: a new install, a second one while xspace.exe runs, a damaged and a missing
-# download, and another xspace on PATH. It installs into a LOCALAPPDATA of its own, but it sets the user's PATH in the
-# registry, so it's for CI's runners; it puts PATH back as it was when it ends. Prints a line for the run's summary.
+# Windows PowerShell 5.1 and PowerShell 7: a new install, a second one while xspace.exe runs, a damaged, a missing and
+# an unlisted download, another xspace on PATH, and a user PATH of the other kind or none at all. It installs into a
+# LOCALAPPDATA of its own, but it sets the user's PATH in the registry, so it's for CI's runners; it puts PATH back as
+# it was when it ends. Prints a line for the run's summary.
 #
 #   scripts/try-install.ps1 <dist>
 param([Parameter(Mandatory = $true)] [string] $Dist)
@@ -30,9 +31,9 @@ $unexpanded = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentName
 $script:checks = 0
 $script:said = ''
 
-# The release as packed, and the same with the archive damaged or missing.
+# The release as packed, and the same with the archive damaged, missing or missing from SHA256SUMS.
 $web = Join-Path $work 'web'
-foreach ($where in 'good', 'damaged', 'missing') {
+foreach ($where in 'good', 'damaged', 'missing', 'unlisted') {
     New-Item -ItemType Directory -Path (Join-Path $web $where) | Out-Null
 }
 Copy-Item -Path (Join-Path $Dist 'install.ps1'), (Join-Path $Dist 'SHA256SUMS'), (Join-Path $Dist $archive) `
@@ -40,6 +41,9 @@ Copy-Item -Path (Join-Path $Dist 'install.ps1'), (Join-Path $Dist 'SHA256SUMS'),
 Copy-Item -Path (Join-Path $web 'good\*') -Destination (Join-Path $web 'damaged')
 Add-Content -Path (Join-Path $web "damaged\$archive") -Value 'x'
 Copy-Item -Path (Join-Path $Dist 'install.ps1'), (Join-Path $Dist 'SHA256SUMS') -Destination (Join-Path $web 'missing')
+Copy-Item -Path (Join-Path $Dist 'install.ps1'), (Join-Path $Dist $archive) -Destination (Join-Path $web 'unlisted')
+Get-Content -Path (Join-Path $Dist 'SHA256SUMS') | Where-Object { -not $_.Contains($archive) } |
+    Set-Content -Path (Join-Path $web 'unlisted\SHA256SUMS')
 
 function Assert-That([string] $About, [bool] $Holds) {
     $script:checks++
@@ -153,13 +157,15 @@ try {
     Assert-That 'again: replaced' ((Get-Version) -eq "xspace $version")
     Assert-That 'again: still on PATH once' ((Get-Entries) -eq 1)
     Assert-That 'again: says run' (Get-Said 'Run: xspace')
+    Assert-That 'again: no copy left half way' (-not (Test-Path -Path "$exe.new"))
     Stop-Process -Id $running.Id -Force
     $running.WaitForExit()
     $running = $null
 
     # A download that fails changes nothing.
     $before = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash
-    $failures = @{ Folder = 'damaged'; Says = 'is damaged' }, @{ Folder = 'missing'; Says = "Couldn't download" }
+    $failures = @{ Folder = 'damaged'; Says = 'is damaged' }, @{ Folder = 'missing'; Says = "Couldn't download" },
+        @{ Folder = 'unlisted'; Says = "doesn't list" }
     foreach ($case in $failures) {
         Install-XSpace powershell $case.Folder
         Assert-That "$($case.Folder): fails" (Get-Said 'FAILED')
@@ -176,6 +182,23 @@ try {
     Assert-That 'another xspace: says so' (Get-Said "Another xspace is at $(Join-Path $other 'xspace.exe')")
     Assert-That 'another xspace: old copies cleared' (-not (Get-ChildItem -Path $dir -Filter 'xspace-*.old'))
     Assert-That 'another xspace: still on PATH once' ((Get-Entries) -eq 1)
+
+    # A user PATH of the plain kind keeps it.
+    $key.SetValue('Path', 'C:\xspace-try', [Microsoft.Win32.RegistryValueKind]::String)
+    Install-XSpace powershell good
+    $path = Get-UserPath
+    Assert-That 'plain PATH: installs' (-not (Get-Said 'FAILED'))
+    Assert-That 'plain PATH: keeps its kind' ($path.Kind -eq [Microsoft.Win32.RegistryValueKind]::String)
+    Assert-That 'plain PATH: added to' ($path.Value -eq "C:\xspace-try;$dir")
+
+    # Without a user PATH, it makes one.
+    $key.DeleteValue('Path')
+    Install-XSpace pwsh good
+    $path = Get-UserPath
+    Assert-That 'no PATH: installs' (-not (Get-Said 'FAILED'))
+    $expandable = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    Assert-That 'no PATH: of the kind that allows variables' ($path.Kind -eq $expandable)
+    Assert-That 'no PATH: holds the folder' ($path.Value -eq $dir)
 } finally {
     if ($running) {
         Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
