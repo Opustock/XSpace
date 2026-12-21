@@ -378,7 +378,7 @@ fn refused(outcome: &Outcome) -> bool {
 }
 
 /// After 425 or 426 the data connection failed instead: the file may exist,
-/// and XFtp got past every 425 at Shutterstock on a new connection.
+/// and at Shutterstock a 425 clears on a new connection.
 fn data_refused(outcome: &Outcome) -> bool {
     matches!(
         outcome,

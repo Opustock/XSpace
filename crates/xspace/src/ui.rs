@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! The pieces the shell's dialogs are built from, after Claude Code's: a box
-//! with a title and its keys written under it, a list of choices, a grid of
-//! checkboxes, and a text field that suggests paths. Their state and keys are
-//! plain code, tested without a terminal.
+//! The pieces the shell's dialogs are built from: a box with a title and its
+//! keys written under it, a list of choices, a grid of checkboxes, and a text
+//! field that suggests paths. Their state and keys are plain code, tested
+//! without a terminal.
 
 use std::{
     fs,
