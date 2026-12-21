@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "xspace"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "clap",
  "ratatui",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "xspace-core"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "dirs",
  "keyring",
@@ -4151,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "xspace-upload"
-version = "0.1.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "libc",
  "rand 0.10.5",
