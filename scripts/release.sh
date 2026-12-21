@@ -22,6 +22,13 @@
 #       new installs for each kind of shell, a second install, a damaged, a missing and an unlisted download, the
 #       script cut short, another xspace on PATH and the systems it turns away. Every install gets a home folder of
 #       its own, so the real one is left alone. Prints a line for the run's summary.
+#   scripts/release.sh formula <version> <sums> [<url>]
+#       Prints the Homebrew formula for the archives that <sums> lists, as SHA256SUMS does, which are found at <url>:
+#       the release's downloads on GitHub unless it's given.
+#   scripts/release.sh try-formula <dist>
+#       Installs the formula for <dist>, with file:// links to its archives, from a tap made for the purpose, then
+#       tests it, audits the formula as it will be published, and uninstalls it. It changes Homebrew, so it runs
+#       on CI only. Prints a line for the run's summary.
 set -euo pipefail
 export LC_ALL=C
 
@@ -231,8 +238,7 @@ pretend() {
 try_install() {
     local dist version target archive home where size cut sleeper before rc_bash item shell rc
     dist=$(cd "$1" && pwd)
-    version=$(sed -n "s/^version='\(.*\)'\$/\1/p" "$dist/install.sh")
-    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "$dist/install.sh has no version written in."
+    version=$(written_version "$dist")
     case $(uname -s)/$(uname -m) in
     Darwin/arm64) target=aarch64-apple-darwin rc_bash=.bash_profile ;;
     Linux/x86_64) target=x86_64-unknown-linux-musl rc_bash=.bashrc ;;
@@ -392,10 +398,141 @@ try_install() {
     echo "- install.sh on $target: $checks checks passed"
 }
 
+# The version written into <dist>/install.sh.
+written_version() {
+    local version
+    version=$(sed -n "s/^version='\(.*\)'\$/\1/p" "$1/install.sh")
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "$1/install.sh has no version written in."
+    echo "$version"
+}
+
+formula() {
+    local version=$1 sums=$2 url=${3:-https://github.com/Opustock/XSpace/releases/download/v$1} mac x64 arm
+    [[ -s $sums ]] || die "There's no $sums."
+    mac=$(awk -v name="xspace-$version-aarch64-apple-darwin.tar.gz" '$2 == name { print $1 }' "$sums")
+    x64=$(awk -v name="xspace-$version-x86_64-unknown-linux-musl.tar.gz" '$2 == name { print $1 }' "$sums")
+    arm=$(awk -v name="xspace-$version-aarch64-unknown-linux-musl.tar.gz" '$2 == name { print $1 }' "$sums")
+    [[ -n $mac$x64$arm ]] || die "$sums lists no archive for macOS or Linux."
+    cat << EOF
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see https://github.com/Opustock/XSpace/blob/main/NOTICE.md.
+# Written for each release by scripts/release.sh in https://github.com/Opustock/XSpace.
+
+class Xspace < Formula
+  desc "Terminal workspace for microstock contributors"
+  homepage "https://github.com/Opustock/XSpace"
+  license "GPL-3.0-only"
+EOF
+    if [[ -n $mac ]]; then
+        cat << EOF
+
+  on_macos do
+    url "$url/xspace-$version-aarch64-apple-darwin.tar.gz"
+    sha256 "$mac"
+
+    depends_on arch: :arm64
+  end
+EOF
+    fi
+    if [[ -n $x64$arm ]]; then
+        printf '\n  on_linux do\n'
+        if [[ -n $x64 ]]; then
+            printf '    on_intel do\n      url "%s"\n      sha256 "%s"\n    end\n' \
+                "$url/xspace-$version-x86_64-unknown-linux-musl.tar.gz" "$x64"
+        fi
+        if [[ -n $x64 && -n $arm ]]; then echo; fi
+        if [[ -n $arm ]]; then
+            printf '    on_arm do\n      url "%s"\n      sha256 "%s"\n    end\n' \
+                "$url/xspace-$version-aarch64-unknown-linux-musl.tar.gz" "$arm"
+        fi
+        printf '  end\n'
+    fi
+    cat << 'EOF'
+
+  def install
+    bin.install "xspace"
+    # Homebrew keeps LICENSE, NOTICE.md and README.md by itself.
+    prefix.install "TRADEMARKS.md", "THIRD_PARTY_LICENSES.html"
+  end
+
+  def caveats
+    return unless OS.mac?
+
+    <<~EOS
+      macOS asks before each new version of XSpace first reads a saved password:
+      enter your login keychain password (usually your Mac's password) and choose Always Allow.
+    EOS
+  end
+
+  test do
+    assert_match "xspace #{version}", shell_output("#{bin}/xspace --version")
+  end
+end
+EOF
+}
+
+try_formula() {
+    local dist version brew target tapped installed took
+    [[ ${CI:-} == true ]] || die "try-formula changes Homebrew, so it runs on CI only."
+    dist=$(cd "$1" && pwd)
+    version=$(written_version "$dist")
+    brew=$(command -v brew || true)
+    for candidate in /opt/homebrew/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
+        if [[ -z $brew && -x $candidate ]]; then brew=$candidate; fi
+    done
+    if [[ -z $brew ]]; then
+        echo "- Homebrew formula: no Homebrew on this runner"
+        return
+    fi
+    export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+    case $(uname -s)/$(uname -m) in
+    Darwin/arm64) target=aarch64-apple-darwin ;;
+    Linux/x86_64) target=x86_64-unknown-linux-musl ;;
+    Linux/aarch64) target=aarch64-unknown-linux-musl ;;
+    *) die "There's no archive to try on $(uname -s) $(uname -m)." ;;
+    esac
+    mkdir -p "$scratch/archive"
+    tar -xzf "$dist/xspace-$version-$target.tar.gz" -C "$scratch/archive"
+
+    mkdir -p "$scratch/homebrew-tap/Formula"
+    formula "$version" "$dist/SHA256SUMS" "file://$dist" > "$scratch/homebrew-tap/Formula/xspace.rb"
+    git -C "$scratch/homebrew-tap" init -q
+    git -C "$scratch/homebrew-tap" add Formula
+    git -C "$scratch/homebrew-tap" -c user.name=XSpace -c user.email=ci@example.com commit -q -m "xspace $version"
+    SECONDS=0
+    "$brew" tap opustock/tap "$scratch/homebrew-tap" >&2
+    "$brew" install opustock/tap/xspace >&2
+    installed=$("$brew" --prefix)/bin/xspace
+    [[ $(XSPACE_CONFIG_DIR=$scratch/settings "$installed" --version | head -n 1) == "xspace $version" ]] ||
+        die "The xspace that Homebrew installed doesn't say xspace $version."
+    # The shell tells a Homebrew install by the Cellar folder, to say how to update.
+    [[ $(readlink -f "$installed") == */Cellar/xspace/$version/bin/xspace ]] ||
+        die "Homebrew's xspace isn't in its Cellar."
+    cmp -s "$installed" "$scratch/archive/xspace-$version-$target/xspace" ||
+        die "Homebrew changed the program it installed."
+    for name in LICENSE NOTICE.md TRADEMARKS.md README.md THIRD_PARTY_LICENSES.html; do
+        [[ -s $("$brew" --prefix xspace)/$name ]] || die "Homebrew didn't keep $name."
+    done
+    "$brew" test opustock/tap/xspace >&2
+    took=$SECONDS
+
+    # The formula as it will be published, linking to the release on GitHub.
+    tapped=$("$brew" --repository opustock/tap)
+    formula "$version" "$dist/SHA256SUMS" > "$tapped/Formula/xspace.rb"
+    SECONDS=0
+    "$brew" audit --strict --formula opustock/tap/xspace >&2
+    "$brew" uninstall xspace >&2
+    "$brew" untap opustock/tap >&2
+    echo "- Homebrew formula on $target: installed and tested in $took s, audited in $SECONDS s"
+}
+
 case ${1:-} in
 check) [[ $# -eq 5 ]] || usage && check "${@:2}" ;;
 smoke) [[ $# -eq 4 ]] || usage && smoke "${@:2}" ;;
 package) [[ $# -eq 5 ]] || usage && package "${@:2}" ;;
 try-install) [[ $# -eq 2 ]] || usage && try_install "${@:2}" ;;
+formula) [[ $# -eq 3 || $# -eq 4 ]] || usage && formula "${@:2}" ;;
+try-formula) [[ $# -eq 2 ]] || usage && try_formula "${@:2}" ;;
 *) usage ;;
 esac

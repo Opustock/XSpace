@@ -226,6 +226,11 @@ jobs:
         shell: bash
         run: scripts/release.sh try-install "$RUNNER_TEMP/dist" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Try the Homebrew formula
+        if: "!contains(matrix.target, 'windows')"
+        shell: bash
+        run: scripts/release.sh try-formula "$RUNNER_TEMP/dist" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Try the install script
         if: contains(matrix.target, 'windows')
         shell: pwsh
