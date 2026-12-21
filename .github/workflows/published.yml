@@ -1,0 +1,221 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+name: Published release
+
+# Tries a release that is already out the way a user gets it: the README's install commands against github.com, and
+# Homebrew from the tap. It checks the release and its attestations first, and the marks a download can leave on the
+# program. Run it by hand once a release is published:
+#   gh workflow run published.yml --ref main -f version=<version>
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The published version to try, such as 0.1.0-rc.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # bash -eo pipefail, also for the steps without a shell of their own.
+    shell: bash
+
+jobs:
+  release:
+    name: Check the release and its attestations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the release
+        run: |
+          if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Not a version: $VERSION"; exit 1
+          fi
+          state=$(gh release view "v$VERSION" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [[ $VERSION == *-* ]]; then expected='false true'; else expected='false false'; fi
+          [[ $state == "$expected" ]] || { echo "::error::Draft, pre-release: '$state', not '$expected'."; exit 1; }
+          # The README's install commands download the latest release, which is never a pre-release.
+          answer=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' \
+            "https://github.com/$GH_REPO/releases/latest")
+          code=${answer%% *}
+          target=${answer#* }
+          [[ $code == 302 ]] || { echo "::error::releases/latest answered $code."; exit 1; }
+          latest=
+          if [[ $target == */releases/tag/v* ]]; then latest=${target##*/releases/tag/v}; fi
+          if [[ $VERSION != *-* && $latest != "$VERSION" ]]; then
+            echo "::error::The latest release is '$latest', not $VERSION."; exit 1
+          fi
+          gh release verify "v$VERSION"
+          echo "- v$VERSION: published, immutable; the latest release is ${latest:-none}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check every asset
+        run: |
+          mkdir dist
+          gh release download "v$VERSION" --dir dist
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          files=(*)
+          for file in "${files[@]}"; do
+            gh release verify-asset "v$VERSION" "$file"
+            gh attestation verify "$file" --repo "$GH_REPO" --deny-self-hosted-runners \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref "refs/tags/v$VERSION"
+          done
+          echo "- ${#files[@]} assets: checksums, release and build attestations verified" >> "$GITHUB_STEP_SUMMARY"
+
+  install:
+    name: Install on ${{ matrix.os }}
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, xcode-27, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Install with the README's command
+        if: runner.os != 'Windows'
+        run: |
+          if [[ $VERSION == *-* ]]; then where=download/v$VERSION; else where=latest/download; fi
+          curl -LsSf "https://github.com/Opustock/XSpace/releases/$where/install.sh" | sh
+          installed=$HOME/.local/bin/xspace
+          said=$("$installed" --version)
+          said=${said%%$'\n'*}
+          [[ $said == "xspace $VERSION" ]] || { echo "::error::--version says '$said'."; exit 1; }
+          marks=
+          if [[ $RUNNER_OS == macOS ]]; then
+            if xattr -p com.apple.quarantine "$installed" 2> /dev/null; then
+              echo "::error::The installed program is quarantined."; exit 1
+            fi
+            marks=", no quarantine"
+          fi
+          echo "- $ImageOS install script: $said$marks" >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs even when the install script failed, so one result doesn't hide the other.
+      - name: Install with Homebrew
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: |
+          brew=$(command -v brew || true)
+          for candidate in /opt/homebrew/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
+            if [[ -z $brew && -x $candidate ]]; then brew=$candidate; fi
+          done
+          [[ -n $brew ]] || { echo "::error::There's no Homebrew on this runner."; exit 1; }
+          # The README's command has to trust the tap by itself, which only a Homebrew that enforces trust can show.
+          release=$("$brew" --version)
+          release=${release%%$'\n'*}
+          config=$("$brew" config)
+          echo "$config"
+          major=${release#Homebrew }
+          major=${major#>=}
+          major=${major%%.*}
+          if [[ ! $major =~ ^[0-9]+$ ]] || ((major < 6)); then
+            echo "::error::$release has no tap trust."; exit 1
+          fi
+          if [[ -n ${HOMEBREW_NO_REQUIRE_TAP_TRUST:-} || $config == *HOMEBREW_NO_REQUIRE_TAP_TRUST* ]]; then
+            echo "::error::Tap trust is turned off on this runner."; exit 1
+          fi
+          "$brew" install opustock/tap/xspace
+          installed=$("$brew" --prefix)/bin/xspace
+          said=$("$installed" --version)
+          said=${said%%$'\n'*}
+          [[ $said == "xspace $VERSION" ]] || { echo "::error::Homebrew's xspace says '$said'."; exit 1; }
+          "$brew" test opustock/tap/xspace
+          marks=
+          if [[ $RUNNER_OS == macOS ]]; then
+            if xattr -p com.apple.quarantine "$(readlink -f "$installed")" 2> /dev/null; then
+              echo "::error::Homebrew's xspace is quarantined."; exit 1
+            fi
+            marks=", no quarantine"
+          fi
+          echo "- $ImageOS Homebrew ($release): $said, tested$marks" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install with the README's command
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $where = if ($env:VERSION.Contains('-')) { "download/v$env:VERSION" } else { 'latest/download' }
+          $url = "https://github.com/Opustock/XSpace/releases/$where/install.ps1"
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\XSpace'
+          $exe = Join-Path $dir 'xspace.exe'
+          foreach ($shell in 'powershell', 'pwsh') {
+            if (Test-Path $dir) { Remove-Item -Path $dir -Recurse -Force }
+            $command = "try { irm '$url' | iex } catch { 'FAILED: ' + `$_; exit 1 }"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+            & $shell -NoProfile -NonInteractive -EncodedCommand $encoded
+            if ($LASTEXITCODE -ne 0) { throw "${shell}: the install command failed." }
+            $said = @(& $exe --version)[0]
+            if ($LASTEXITCODE -ne 0) { throw "${shell}: xspace --version failed." }
+            if ($said -ne "xspace $env:VERSION") { throw "${shell}: --version says '$said'." }
+            if (Get-Item -Path $exe -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue) {
+              throw "${shell}: the installed program has a Mark of the Web."
+            }
+            "- $env:ImageOS $shell install command: $said, no Mark of the Web" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      # MpCmdRun exits 2 both for a threat and for a scan that failed, so the result is read from what it says. The
+      # EICAR test file, put together here so the repository never holds it, shows that the scan works at all. On the
+      # runner, cloud protection is off: a clean result means no detection with the local signatures only.
+      - name: Scan with Microsoft Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\XSpace\xspace.exe'
+          $mpcmd = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          function Skip([string] $Why) {
+            "::warning::Defender couldn't scan xspace.exe: $Why"
+            "- Defender: couldn't scan xspace.exe ($Why)" >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          function Scan([string] $File) {
+            $said = & $mpcmd -Scan -ScanType 3 -File $File -DisableRemediation 2>&1 | Out-String
+            Write-Host $said
+            if ($said -match 'LIST OF DETECTED THREATS') { return 'threat' }
+            if ($LASTEXITCODE -eq 0 -and $said -match 'found no threats') { return 'clean' }
+            return 'failed'
+          }
+          if (-not (Test-Path $mpcmd)) { Skip 'there is no MpCmdRun.exe' }
+          # Straight from Microsoft, and given up after three minutes: an update can hang.
+          $update = Start-Process -FilePath $mpcmd -ArgumentList '-SignatureUpdate', '-MMPC' -NoNewWindow -PassThru
+          $updated = $update.WaitForExit(180000)
+          if (-not $updated) { $update.Kill() }
+          $signatures = 'unknown'
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+            $status = Get-MpComputerStatus -ErrorAction SilentlyContinue
+            if ($status) {
+              $signatures = "$($status.AntivirusSignatureVersion) of $($status.AntivirusSignatureLastUpdated)"
+            }
+          }
+          if (-not $updated) { $signatures += ', not updated' }
+          $control = Join-Path $env:RUNNER_TEMP 'control.txt'
+          [IO.File]::WriteAllText($control, 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' + 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+          if ((Scan $control) -ne 'threat') { Skip "it didn't detect the EICAR test file" }
+          switch (Scan $exe) {
+            'threat' {
+              "::error::Defender found a threat in xspace.exe (signatures $signatures)."
+              "- Defender: a threat in xspace.exe (signatures $signatures)" >> $env:GITHUB_STEP_SUMMARY
+              exit 1
+            }
+            'clean' {
+              "- Defender: no detection in xspace.exe with local signatures $signatures" >> $env:GITHUB_STEP_SUMMARY
+            }
+            default { Skip 'the scan failed' }
+          }
+          exit 0

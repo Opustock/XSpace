@@ -1,0 +1,7 @@
+# Copyright 2026 Debi Kurnia
+# SPDX-License-Identifier: GPL-3.0-only
+# Additional terms under GPL section 7 apply: see NOTICE.md.
+
+# GitHub-hosted runner images newer than the list actionlint knows.
+self-hosted-runner:
+  labels: [ubuntu-26.04, ubuntu-26.04-arm, xcode-27]
