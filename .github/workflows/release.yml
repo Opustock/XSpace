@@ -181,10 +181,60 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # The install scripts, on each system, with the very files the release will carry.
+  install:
+    name: Try installing on ${{ matrix.target }}
+    needs: [plan, package]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: xspace-dist
+          path: ${{ runner.temp }}/dist
+
+      # On Linux, before any run reaches Windows: parse errors, and syntax that Windows PowerShell 5.1 lacks. Other
+      # findings are shown without failing.
+      - name: Check the PowerShell scripts
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: pwsh
+        run: |
+          $syntax = @{
+            IncludeRules = @('PSUseCompatibleSyntax')
+            Rules = @{ PSUseCompatibleSyntax = @{ Enable = $true; TargetVersions = @('5.1', '7.0') } }
+          }
+          $failed = $false
+          foreach ($file in 'install/install.ps1', 'scripts/try-install.ps1') {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile("$PWD/$file", [ref]$null, [ref]$errors) | Out-Null
+            $errors | ForEach-Object { Write-Host "::error file=$file::$($_.Message)"; $failed = $true }
+            Invoke-ScriptAnalyzer -Path $file -Settings $syntax |
+              ForEach-Object { Write-Host "::error file=$file,line=$($_.Line)::$($_.Message)"; $failed = $true }
+            Invoke-ScriptAnalyzer -Path $file | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          }
+          if ($failed) { exit 1 }
+
+      - name: Try the install script
+        if: "!contains(matrix.target, 'windows')"
+        shell: bash
+        run: scripts/release.sh try-install "$RUNNER_TEMP/dist" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Try the install script
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: scripts/try-install.ps1 "$env:RUNNER_TEMP/dist" >> $env:GITHUB_STEP_SUMMARY
+
   release:
     name: Draft the release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [plan, package]
+    needs: [plan, package, install]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The only job that can write: it builds nothing and runs nothing from the repository.

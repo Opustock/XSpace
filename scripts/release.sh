@@ -17,13 +17,24 @@
 #       <licenses> page into <out>/xspace-<version>-<target>.tar.gz, or .zip for Windows, writes the version into
 #       copies of install/install.sh and install.ps1 there, then lists the checksums of them all in <out>/SHA256SUMS.
 #       The same files give the same archives. Needs GNU tar and touch.
+#   scripts/release.sh try-install <dist>
+#       Tries <dist>/install.sh, as packed, with this system's archive in <dist>, served from a local web server:
+#       new installs for each kind of shell, a second install, a damaged, a missing and an unlisted download, the
+#       script cut short, another xspace on PATH and the systems it turns away. Every install gets a home folder of
+#       its own, so the real one is left alone. Prints a line for the run's summary.
 set -euo pipefail
 export LC_ALL=C
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+# Programs started in the background, such as try-install's web server.
+pids=()
+cleanup() {
+    if ((${#pids[@]} > 0)); then kill "${pids[@]}" 2> /dev/null || true; fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
 
 die() {
     echo "::error::$*" >&2
@@ -155,9 +166,236 @@ package() {
     ls -l "$out"
 }
 
+sha256() {
+    if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'
+}
+
+# Serves <dir> on a free port of 127.0.0.1 until the script ends, at the address it puts in base.
+serve() {
+    local port='' i
+    python3 -u -m http.server --bind 127.0.0.1 --directory "$1" 0 > "$scratch/server.log" 2>&1 &
+    pids+=($!)
+    for ((i = 0; i < 100; i++)); do
+        port=$(sed -n 's/.* port \([0-9][0-9]*\) .*/\1/p' "$scratch/server.log")
+        [[ -n $port ]] && break
+        sleep 0.1
+    done
+    [[ -n $port ]] || die "The local web server didn't start."
+    base=http://127.0.0.1:$port
+}
+
+# Pipes install.sh from the server's <where> folder into <sh>, as the README says, for the home folder <home>. More
+# arguments are variables for its environment, such as SHELL=/bin/zsh, overriding the defaults. What it says goes
+# to $scratch/said.
+installs() {
+    local home=$1 sh=$2 where=$3
+    shift 3
+    curl -fsSL "$base/$where/install.sh" |
+        env -i HOME="$home" PATH="$system_path" SHELL=/bin/sh XSPACE_INSTALL_URL="$base/$where" "$@" "$sh" \
+            > "$scratch/said" 2>&1
+}
+
+# Stops with what the installer said when the command fails.
+expect() {
+    local about=$1
+    shift
+    checks=$((checks + 1))
+    if ! "$@" 2> /dev/null; then
+        sed 's/^/    /' "$scratch/said" >&2
+        die "try-install: $about"
+    fi
+}
+
+not() {
+    ! "$@"
+}
+
+# How many lines of <file> are the installer's PATH line.
+path_lines() {
+    grep -c -x -F "$path_line" "$1" 2> /dev/null || true
+}
+
+version_of() {
+    XSPACE_CONFIG_DIR=$scratch/settings "$1" --version 2> /dev/null | head -n 1
+}
+
+# A uname and sysctl on PATH that describe another system.
+pretend() {
+    mkdir -p "$scratch/pretend"
+    # shellcheck disable=SC2016 # $1 is the shim's own.
+    printf '#!/bin/sh\ncase $1 in -s) echo %s ;; -m) echo %s ;; esac\n' "$1" "$2" > "$scratch/pretend/uname"
+    printf '#!/bin/sh\necho %s\n' "${3:-}" > "$scratch/pretend/sysctl"
+    chmod 755 "$scratch/pretend/uname" "$scratch/pretend/sysctl"
+}
+
+try_install() {
+    local dist version target archive home where size cut sleeper before rc_bash item shell rc
+    dist=$(cd "$1" && pwd)
+    version=$(sed -n "s/^version='\(.*\)'\$/\1/p" "$dist/install.sh")
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "$dist/install.sh has no version written in."
+    case $(uname -s)/$(uname -m) in
+    Darwin/arm64) target=aarch64-apple-darwin rc_bash=.bash_profile ;;
+    Linux/x86_64) target=x86_64-unknown-linux-musl rc_bash=.bashrc ;;
+    Linux/aarch64) target=aarch64-unknown-linux-musl rc_bash=.bashrc ;;
+    *) die "There's no archive to try on $(uname -s) $(uname -m)." ;;
+    esac
+    archive=xspace-$version-$target.tar.gz
+    [[ -s $dist/$archive ]] || die "There's no $archive in $dist."
+    checks=0
+    system_path=/usr/bin:/bin:/usr/sbin:/sbin
+    # shellcheck disable=SC2016 # As the startup file holds it.
+    path_line='export PATH="$HOME/.local/bin:$PATH"'
+
+    # The release as packed, and the same with the archive damaged, missing or missing from SHA256SUMS.
+    mkdir -p "$scratch/web/good" "$scratch/web/damaged" "$scratch/web/missing" "$scratch/web/unlisted"
+    cp "$dist/install.sh" "$dist/SHA256SUMS" "$dist/$archive" "$scratch/web/good/"
+    cp "$scratch/web/good/"* "$scratch/web/damaged/"
+    printf x >> "$scratch/web/damaged/$archive"
+    cp "$dist/install.sh" "$dist/SHA256SUMS" "$scratch/web/missing/"
+    cp "$dist/install.sh" "$dist/$archive" "$scratch/web/unlisted/"
+    grep -v -F "$archive" "$dist/SHA256SUMS" > "$scratch/web/unlisted/SHA256SUMS" || true
+    serve "$scratch/web"
+
+    # A new install for each kind of login shell. fish isn't one the script writes to.
+    for item in zsh:.zshrc bash:$rc_bash sh:.profile fish:; do
+        shell=${item%%:*} rc=${item#*:} home=$scratch/home-$shell
+        mkdir "$home"
+        expect "$shell: installs" installs "$home" sh good SHELL="/bin/$shell"
+        expect "$shell: runs" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
+        for name in LICENSE NOTICE.md TRADEMARKS.md README.md THIRD_PARTY_LICENSES.html; do
+            expect "$shell: $name" test -s "$home/.local/share/doc/xspace/$name"
+        done
+        expect "$shell: only xspace in ~/.local/bin" test "$(ls -A "$home/.local/bin")" = xspace
+        if [[ -n $rc ]]; then
+            expect "$shell: one PATH line in $rc" test "$(path_lines "$home/$rc")" = 1
+            expect "$shell: names $rc" grep -q "Added ~/.local/bin to PATH in ~/$rc" "$scratch/said"
+        else
+            expect "$shell: no startup file" test "$(ls -A "$home")" = .local
+            expect "$shell: says to add it" grep -q "Add ~/.local/bin to your PATH" "$scratch/said"
+        fi
+        if [[ $target == *-apple-darwin ]]; then
+            expect "$shell: not quarantined" not xattr -p com.apple.quarantine "$home/.local/bin/xspace"
+        fi
+    done
+
+    # Other shells running the script.
+    for shell in bash dash; do
+        command -v "$shell" > /dev/null || continue
+        home=$scratch/home-run-by-$shell
+        mkdir "$home"
+        expect "run by $shell: installs" installs "$home" "$shell" good SHELL=/bin/zsh
+        expect "run by $shell: runs" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
+    done
+
+    home=$scratch/home-zdotdir
+    mkdir -p "$home/zsh"
+    expect "ZDOTDIR: installs" installs "$home" sh good SHELL=/bin/zsh ZDOTDIR="$home/zsh"
+    expect "ZDOTDIR: its .zshrc" test "$(path_lines "$home/zsh/.zshrc")" = 1
+    expect "ZDOTDIR: not ~/.zshrc" test ! -e "$home/.zshrc"
+
+    if [[ $target == *-apple-darwin ]]; then
+        # bash reads the first of .bash_profile, .bash_login and .profile: a new .bash_profile would hide .profile.
+        home=$scratch/home-bash-profile
+        mkdir "$home"
+        echo '# Theirs' > "$home/.profile"
+        expect "bash with ~/.profile: installs" installs "$home" sh good SHELL=/bin/bash
+        expect "bash with ~/.profile: uses it" test "$(path_lines "$home/.profile")" = 1
+        expect "bash with ~/.profile: no .bash_profile" test ! -e "$home/.bash_profile"
+    fi
+
+    home=$scratch/home-on-path
+    mkdir "$home"
+    expect "on PATH: installs" installs "$home" sh good SHELL=/bin/zsh PATH="$home/.local/bin:$system_path"
+    expect "on PATH: no startup file" test "$(ls -A "$home")" = .local
+    expect "on PATH: says run" grep -qx "Run: xspace" "$scratch/said"
+
+    # Installing again replaces the program, and leaves PATH alone.
+    home=$scratch/home-zsh
+    echo 'not a program' > "$home/.local/bin/xspace"
+    expect "again: installs" installs "$home" sh good SHELL=/bin/zsh
+    expect "again: replaced" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
+    expect "again: still one PATH line" test "$(path_lines "$home/.zshrc")" = 1
+    expect "again: says open a terminal" grep -qx "Open a new terminal, then run: xspace" "$scratch/said"
+    if [[ $target == *-apple-darwin ]]; then
+        expect "again: Keychain" grep -q "choose Always Allow" "$scratch/said"
+    fi
+
+    # A download that fails changes nothing.
+    before=$(sha256 "$home/.local/bin/xspace")
+    for item in "damaged:is damaged" "missing:Couldn't download" "unlisted:doesn't list"; do
+        where=${item%%:*}
+        expect "$where: fails" not installs "$home" sh "$where" SHELL=/bin/zsh
+        expect "$where: says why" grep -q "${item#*:}" "$scratch/said"
+        expect "$where: keeps xspace" test "$(sha256 "$home/.local/bin/xspace")" = "$before"
+        expect "$where: leaves nothing" test "$(ls -A "$home/.local/bin")" = xspace
+        expect "$where: one PATH line" test "$(path_lines "$home/.zshrc")" = 1
+    done
+
+    # A download cut short runs nothing, wherever it breaks off.
+    size=$(wc -c < "$dist/install.sh")
+    for cut in 10 20 30 40 50 60 70 80 90 99; do
+        home=$scratch/home-cut-$cut
+        mkdir "$home"
+        head -c $((size * cut / 100)) "$dist/install.sh" |
+            env -i HOME="$home" PATH="$system_path" SHELL=/bin/zsh XSPACE_INSTALL_URL="$base/good" sh \
+                > "$scratch/said" 2>&1 || true
+        expect "cut at $cut%: changes nothing" test -z "$(ls -A "$home")"
+    done
+    home=$scratch/home-cut-last-line
+    mkdir "$home"
+    sed '$d' "$dist/install.sh" |
+        env -i HOME="$home" PATH="$system_path" SHELL=/bin/zsh XSPACE_INSTALL_URL="$base/good" sh \
+            > "$scratch/said" 2>&1 || true
+    expect "all but the last line: changes nothing" test -z "$(ls -A "$home")"
+
+    home=$scratch/home-other
+    mkdir -p "$home" "$scratch/other"
+    printf '#!/bin/sh\n' > "$scratch/other/xspace"
+    chmod 755 "$scratch/other/xspace"
+    expect "another xspace: installs" installs "$home" sh good SHELL=/bin/zsh PATH="$scratch/other:$system_path"
+    expect "another xspace: says so" grep -q "Another xspace is at $scratch/other/xspace" "$scratch/said"
+
+    if [[ $target == *-linux-* ]]; then
+        # Linux refuses to write to a program while it runs.
+        home=$scratch/home-running
+        mkdir -p "$home/.local/bin"
+        cp "$(command -v sleep)" "$home/.local/bin/xspace"
+        "$home/.local/bin/xspace" 60 &
+        sleeper=$!
+        pids+=("$sleeper")
+        expect "while it runs: installs" installs "$home" sh good SHELL=/bin/zsh
+        kill "$sleeper" 2> /dev/null || true
+        expect "while it runs: replaced" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
+    fi
+
+    # Systems it turns away, before downloading anything.
+    for item in "Darwin x86_64 0:Apple silicon" "Linux riscv64 :Linux on riscv64" \
+        "MINGW64_NT-10.0 x86_64 :from PowerShell" "FreeBSD amd64 :for FreeBSD"; do
+        # shellcheck disable=SC2086 # Three words: uname -s, uname -m and sysctl's answer.
+        pretend ${item%%:*}
+        home=$scratch/home-turned-away
+        rm -rf "$home"
+        mkdir "$home"
+        expect "${item%%:*}: turned away" not installs "$home" sh good PATH="$scratch/pretend:$system_path"
+        expect "${item%%:*}: says why" grep -q "${item#*:}" "$scratch/said"
+        expect "${item%%:*}: changes nothing" test -z "$(ls -A "$home")"
+    done
+    if [[ $target == *-apple-darwin ]]; then
+        # A shell under Rosetta on Apple silicon.
+        pretend Darwin x86_64 1
+        home=$scratch/home-rosetta
+        mkdir "$home"
+        expect "Rosetta: installs" installs "$home" sh good PATH="$scratch/pretend:$system_path"
+        expect "Rosetta: Apple silicon build" test "$(version_of "$home/.local/bin/xspace")" = "xspace $version"
+    fi
+
+    echo "- install.sh on $target: $checks checks passed"
+}
+
 case ${1:-} in
 check) [[ $# -eq 5 ]] || usage && check "${@:2}" ;;
 smoke) [[ $# -eq 4 ]] || usage && smoke "${@:2}" ;;
 package) [[ $# -eq 5 ]] || usage && package "${@:2}" ;;
+try-install) [[ $# -eq 2 ]] || usage && try_install "${@:2}" ;;
 *) usage ;;
 esac
