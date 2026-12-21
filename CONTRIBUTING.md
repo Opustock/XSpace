@@ -1,7 +1,7 @@
 # Contributing
 
-Thanks for your interest in XSpace. Bug reports and ideas are welcome as issues. Pull requests aren't
-accepted yet: please open an issue first.
+Thanks for your interest in XSpace. Bug reports and ideas are welcome as issues. Pull requests are open to
+collaborators only, so please open an issue instead.
 
 ## Reporting a bug
 
@@ -19,14 +19,18 @@ make test               # tests for the whole workspace, or: scripts/cargo.sh te
 make run                # build and start xspace
 ```
 
-- The workspace has two crates: `xspace` (the program) and `xspace-core` (config, paths, logs, messages
-  and the credential store).
+- The workspace has three crates: `xspace` (the program and its shell), `xspace-core` (config, paths, logs,
+  messages and the credential store) and `xspace-upload` (the agencies' rules, the FTPS and SFTP clients and the
+  upload scheduler).
 - Code is formatted with `cargo fmt` and checked with `cargo clippy`. CI runs both, and the tests, on
   every push.
 - Every message the user sees lives in `crates/xspace-core/locales/en.toml` and `id.toml`. A test fails
   when a key or placeholder is missing from either.
 - Every source file starts with the copyright line, the SPDX identifier and the pointer to
   [NOTICE.md](NOTICE.md).
+- Releases are built by `.github/workflows/release.yml`, whose steps are in `scripts/release.sh`. The install scripts
+  are in `install/`; `scripts/release.sh try-install <folder>` tries `install.sh` against a release's files, each
+  install under a temporary home folder.
 
 ## Keeping secrets out
 
