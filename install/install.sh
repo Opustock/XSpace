@@ -140,8 +140,9 @@ main() {
     src=$tmp/xspace-$version-$target
     [ -f "$src/xspace" ] || fail "$archive has no xspace in it."
 
-    replaced=false
-    if [ -e "$bin/xspace" ]; then replaced=true; fi
+    # A different program than the one installed: on macOS, the Keychain asks again before it reads a password.
+    changed=false
+    if [ -e "$bin/xspace" ] && ! cmp -s "$src/xspace" "$bin/xspace"; then changed=true; fi
     mkdir -p "$bin" "$doc" || fail "Couldn't make $bin and $doc."
     for name in LICENSE NOTICE.md TRADEMARKS.md README.md THIRD_PARTY_LICENSES.html; do
         cp "$src/$name" "$doc/$name" || fail "Couldn't copy $name into $doc."
@@ -176,7 +177,7 @@ main() {
     if [ -n "$other" ] && [ "$other" != "$bin/xspace" ]; then
         say "Another xspace is at $other. Remove one of them, so you know which one runs."
     fi
-    if [ "$replaced" = true ] && [ "$(uname -s)" = Darwin ]; then
+    if [ "$changed" = true ] && [ "$(uname -s)" = Darwin ]; then
         say "macOS asks before this version first reads each saved password: enter your login keychain password"
         say "(usually your Mac's password) and choose Always Allow."
     fi

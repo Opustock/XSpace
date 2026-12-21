@@ -331,6 +331,9 @@ try_install() {
     expect "again: says open a terminal" grep -qx "Open a new terminal, then run: xspace" "$scratch/said"
     if [[ $target == *-apple-darwin ]]; then
         expect "again: Keychain" grep -q "choose Always Allow" "$scratch/said"
+        # The same program again doesn't bring the Keychain's question back.
+        expect "same again: installs" installs "$home" sh good SHELL=/bin/zsh
+        expect "same again: no Keychain" not grep -q "Always Allow" "$scratch/said"
     fi
 
     home=$scratch/home-read-only
