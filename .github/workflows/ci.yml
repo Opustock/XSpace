@@ -5,8 +5,8 @@
 name: CI
 
 # Every push and pull request runs the scan, rustfmt, clippy and the tests on Linux, and the tests on macOS and
-# Windows. A weekly run scans the whole history and checks the dependencies for advisories and licenses. A run
-# started by hand does both.
+# Windows. Lint and tests start once the scan passes, so their logs can't show what it would have caught. A weekly
+# run scans the whole history and checks the dependencies for advisories and licenses. A run started by hand does both.
 on:
   push:
     branches: [main]
@@ -25,15 +25,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: Scan, lint and test
+  scan:
+    name: Scan for secrets and personal data
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
-      CARGO_TERM_COLOR: always
       # The maintainer's private strings, kept as a secret so the repository doesn't publish them. Pull requests
       # from forks and Dependabot's runs don't get secrets and are scanned with the public rules only; any other
-      # run without them fails.
+      # run without them fails. This job builds nothing, so no dependency's build script or test runs beside them.
       XSPACE_PRIVATE_PATTERNS: ${{ secrets.XSPACE_PRIVATE_PATTERNS }}
       XSPACE_REQUIRE_PRIVATE_PATTERNS: >-
         ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request'
@@ -70,25 +69,33 @@ jobs:
       - name: Scan the files
         run: scripts/scan.sh tree
 
+  linux:
+    name: Lint and test on Linux
+    needs: scan
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Install Rust
-        if: github.event_name != 'schedule'
         run: |
           rustup toolchain install
           rustc --version
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.event_name != 'schedule'
 
       - name: Check formatting
-        if: github.event_name != 'schedule'
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        if: github.event_name != 'schedule'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        if: github.event_name != 'schedule'
         run: cargo test --workspace --locked
 
   dependencies:
@@ -118,6 +125,7 @@ jobs:
 
   other-systems:
     name: Test on ${{ matrix.os }}
+    needs: scan
     if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
