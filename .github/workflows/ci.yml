@@ -4,10 +4,9 @@
 
 name: CI
 
-# Every push and pull request runs the scan, rustfmt, clippy and the tests in one Linux job, since each job is
-# billed in whole minutes and a Linux minute costs a tenth of a macOS one. macOS and Windows run only when started
-# by hand (gh workflow run CI --ref main), before a release or when asked. A weekly run scans the whole history and
-# checks the dependencies for advisories and licenses.
+# Every push and pull request runs the scan, rustfmt, clippy and the tests on Linux, and the tests on macOS and
+# Windows. A weekly run scans the whole history and checks the dependencies for advisories and licenses. A run
+# started by hand does both.
 on:
   push:
     branches: [main]
@@ -119,7 +118,7 @@ jobs:
 
   other-systems:
     name: Test on ${{ matrix.os }}
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
