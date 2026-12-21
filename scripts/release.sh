@@ -425,12 +425,16 @@ class Xspace < Formula
   license "GPL-3.0-only"
 EOF
     if [[ -n $mac ]]; then
+        # Homebrew's style checks keep url out of a top-level on_macos block, and an on_arm block inside it would
+        # leave an Intel Mac with "formula requires at least a URL" instead of the message depends_on gives.
         cat << EOF
 
-  on_macos do
+  if OS.mac?
     url "$url/xspace-$version-aarch64-apple-darwin.tar.gz"
     sha256 "$mac"
+  end
 
+  on_macos do
     depends_on arch: :arm64
   end
 EOF
@@ -473,7 +477,7 @@ EOF
 }
 
 try_formula() {
-    local dist version brew target tapped installed took
+    local dist version brew target tapped installed took line candidate each
     [[ ${CI:-} == true ]] || die "try-formula changes Homebrew, so it runs on CI only."
     dist=$(cd "$1" && pwd)
     version=$(written_version "$dist")
@@ -481,10 +485,7 @@ try_formula() {
     for candidate in /opt/homebrew/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
         if [[ -z $brew && -x $candidate ]]; then brew=$candidate; fi
     done
-    if [[ -z $brew ]]; then
-        echo "- Homebrew formula: no Homebrew on this runner"
-        return
-    fi
+    [[ -n $brew ]] || die "There's no Homebrew on this runner."
     export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
     case $(uname -s)/$(uname -m) in
     Darwin/arm64) target=aarch64-apple-darwin ;;
@@ -517,9 +518,15 @@ try_formula() {
     "$brew" test opustock/tap/xspace >&2
     took=$SECONDS
 
-    # The formula as it will be published, linking to the release on GitHub.
+    # The formula as it will be published, linking to the release on GitHub, and for every target, so that a
+    # run for Linux alone checks the macOS part too. The audit downloads nothing, so an archive this run didn't
+    # build gets a stand-in checksum.
+    for each in aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        line=$(awk -v name="xspace-$version-$each.tar.gz" '$2 == name' "$dist/SHA256SUMS")
+        echo "${line:-$(printf '%064d' 0)  xspace-$version-$each.tar.gz}"
+    done > "$scratch/every-target"
     tapped=$("$brew" --repository opustock/tap)
-    formula "$version" "$dist/SHA256SUMS" > "$tapped/Formula/xspace.rb"
+    formula "$version" "$scratch/every-target" > "$tapped/Formula/xspace.rb"
     SECONDS=0
     "$brew" audit --strict --formula opustock/tap/xspace >&2
     "$brew" uninstall xspace >&2
