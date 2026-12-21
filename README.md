@@ -2,10 +2,93 @@
 
 A terminal workspace for microstock contributors. Type `/` and pick a tool.
 
-XSpace is in early development, before its first release (0.1). Its first tool sends batches of photos and videos to
-microstock agencies over FTPS and SFTP. Tools for preparing files come later.
+Its first tool sends batches of photos and videos to microstock agencies over FTPS and SFTP. Tools for preparing files
+come later. XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.
 
-It runs on macOS, Linux and Windows, as a single program with nothing else to install.
+Bahasa Indonesia: [lihat di bawah](#bahasa-indonesia).
+
+## Install
+
+On macOS and Linux:
+
+```sh
+curl -LsSf https://github.com/Opustock/XSpace/releases/latest/download/install.sh | sh
+```
+
+With Homebrew, on macOS and Linux:
+
+```sh
+brew install opustock/tap/xspace
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | iex
+```
+
+Then open a new terminal and run `xspace`.
+
+The install script checks the download against the release's `SHA256SUMS`, then puts `xspace` in `~/.local/bin` and
+its license files in `~/.local/share/doc/xspace`. When `~/.local/bin` isn't on your PATH, it adds a line to your
+shell's startup file, such as `~/.zshrc`; for a shell it doesn't know, such as fish, it tells you to add it yourself.
+Run it as yourself, not with `sudo`. On Windows it installs into `%LOCALAPPDATA%\Programs\XSpace` and adds that
+folder to your user PATH.
+
+Homebrew loads formulae only from taps you trust, and installing by the full name, as above, trusts this one formula.
+
+Other ways:
+- Download the archive for your system from [Releases](https://github.com/Opustock/XSpace/releases) and put `xspace`
+  (`xspace.exe` on Windows) in a folder on your PATH.
+- A particular version, such as a pre-release, installs with that release's own script:
+  `curl -LsSf https://github.com/Opustock/XSpace/releases/download/v<version>/install.sh | sh`.
+- To check a download, run `sha256sum -c SHA256SUMS --ignore-missing` next to it (on Windows, compare
+  `Get-FileHash <file>` with `SHA256SUMS`). `gh attestation verify <file> -R Opustock/XSpace` shows which workflow
+  and commit built it.
+
+### Systems
+
+| System | |
+|---|---|
+| macOS 27 on Apple silicon | tested on the maintainer's Mac and in CI |
+| Linux on x64 and arm64: current distributions, such as Ubuntu 26.04 LTS | tested in CI only |
+| Windows 11 26H2 on x64, and on Arm through emulation | tested in CI only |
+
+Older versions may work, but aren't supported. The Linux builds are static, so they don't depend on the distribution's
+libraries. Intel Macs aren't supported.
+
+### macOS
+
+XSpace isn't signed with an Apple Developer ID yet, so macOS can't tell that an update is the same app. The first
+time a new version reads a saved password, when you send or try logging in, macOS asks for your login keychain
+password, which is usually your Mac's password. Choose **Always Allow**: it then asks once per account until the next
+update. **Allow** asks again every time.
+
+A copy downloaded with a browser is blocked until you allow it in System Settings › Privacy & Security. The install
+script and Homebrew don't get blocked.
+
+### Windows
+
+XSpace for Windows isn't signed yet. Windows may warn before it runs a copy downloaded with a browser: choose **More
+info**, then **Run anyway**. The install command doesn't get the warning.
+
+## Update
+
+Run the install command again, or `brew upgrade xspace` with Homebrew. The shell says when a newer version is out: it
+asks GitHub at most once a day, and `/settings` turns this off.
+
+## Uninstall
+
+1. Remove each account with `/accounts`, or `xspace accounts remove <agency>`, so its password leaves the credential
+   store.
+2. Remove the program:
+   - installed with the script on macOS or Linux: `rm ~/.local/bin/xspace` and `rm -r ~/.local/share/doc/xspace`,
+     then the line `# Added by the XSpace installer` and the line after it from your shell's startup file;
+   - with Homebrew: `brew uninstall xspace`, then `brew untap opustock/tap`;
+   - on Windows: delete `%LOCALAPPDATA%\Programs\XSpace`, and remove it from Path in your user's environment
+     variables.
+3. Delete the settings folder, with your settings, logs and upload records (see
+   [Settings and records](#settings-and-records)).
 
 ## Uploading
 
@@ -23,7 +106,7 @@ the agency's folder without changing anything. From the command line: `xspace ac
 `remove`.
 
 Passwords stay in the system's credential store: the Keychain on macOS, Credential Manager on Windows and the Secret
-Service on Linux. On macOS, a newly built XSpace asks once per account before it can read them. Without a Secret
+Service on Linux. On macOS, each new version asks before it first reads them (see [macOS](#macos)). Without a Secret
 Service, the shell asks for each password once per session and keeps it in memory only.
 
 ### Sending
@@ -83,6 +166,17 @@ finish, and 2 for a wrong folder, agency or account.
 - `known_hosts`: the keys of SFTP servers. The first connection records a server's key, and a key that changes is
   refused.
 
+## Privacy
+
+XSpace has no telemetry. Besides the agencies you send to, it connects to two places:
+- GitHub, at most once a day in the shell, to see whether a newer version is out. It's a plain HTTPS request with
+  nothing about you or your files; GitHub sees your IP address, as when you open the releases page. `/settings` turns
+  it off.
+- A certificate authority, when an agency's FTPS server leaves out part of its certificate chain: XSpace fetches the
+  missing certificate from the address that the agency's certificate gives.
+
+Logs and upload records stay on your computer.
+
 ## Build from source
 
 XSpace is written in Rust (1.100 or later).
@@ -91,6 +185,30 @@ XSpace is written in Rust (1.100 or later).
 cargo build --release
 ./target/release/xspace
 ```
+
+## Bahasa Indonesia
+
+XSpace adalah ruang kerja di terminal untuk kontributor microstock: ketik `/` lalu pilih tool. Tool pertamanya
+mengirim foto dan video ke agency microstock lewat FTPS dan SFTP.
+
+Pasang di macOS dan Linux:
+
+```sh
+curl -LsSf https://github.com/Opustock/XSpace/releases/latest/download/install.sh | sh
+```
+
+atau dengan Homebrew: `brew install opustock/tap/xspace`. Di Windows, jalankan di PowerShell:
+
+```powershell
+irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | iex
+```
+
+Lalu buka terminal baru dan jalankan `xspace`. Bahasanya mengikuti sistemmu, dan bisa diganti lewat `/settings`.
+Simpan akun agency lewat `/accounts`, lalu kirim berkas lewat `/upload`.
+
+Di macOS, setiap versi baru meminta izin sebelum pertama kali membaca password yang tersimpan. Masukkan password
+keychain "login" (biasanya password Mac), lalu pilih **Always Allow**. Untuk update, jalankan perintah pasang lagi,
+atau `brew upgrade xspace`. Rincian lainnya ada di bagian bahasa Inggris di atas.
 
 ## License
 
