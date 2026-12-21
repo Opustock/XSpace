@@ -39,7 +39,7 @@ serde_json = "1.0.157"
 socket2 = "0.6.7"
 tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
-xspace-core = { version = "0.1.0", path = "../xspace-core" }
+xspace-core = { path = "../xspace-core" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
