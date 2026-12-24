@@ -1440,13 +1440,10 @@ mod tests {
             ..Behavior::default()
         })
         .await;
-        let quick = Options {
-            reply: Duration::from_millis(500),
-            ..options()
-        };
-        let mut client = Client::connect(&tls, &login(server.port), quick)
-            .await
-            .unwrap();
+        let mut client = connect(&tls, &server).await;
+        // Only now: a busy machine can take longer than this to log in.
+        client.options.reply = Duration::from_millis(500);
+        client.control.limit = Duration::from_millis(500);
         let err = client
             .store("/a.jpg", &b"x"[..], 1, |_| {})
             .await
