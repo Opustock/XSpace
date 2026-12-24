@@ -6,6 +6,7 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+- "Check held files" in an unfinished upload settles each held file on its own: it's at the agency, or it goes again.
 - For a file held for you to check, the log says why its transfer broke off and what was then found at the agency.
 
 ## [0.1.0] - 2026-12-24

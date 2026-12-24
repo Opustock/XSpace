@@ -36,7 +36,13 @@ use crate::{
 enum Screen {
     History,
     Actions,
-    Confirm { missing: bool },
+    Confirm {
+        missing: bool,
+    },
+    /// The files held for the user to look for at the agency.
+    Held,
+    /// What became of one of them, by its place in that list.
+    Settle(usize),
     Repeat,
     Sources,
     Targets,
@@ -529,7 +535,12 @@ impl UploadWizard {
                 body.extend(self.review.lines(s));
                 ("upload.ui.title.review", "upload.ui.keys.review")
             }
-            _ => self.history_view(ctx, s, &mut body, inner),
+            _ => {
+                let (title, keys, line) = self.history_view(ctx, s, &mut body, inner);
+                focus = line;
+                pinned = if line.is_some() { 2 } else { 0 };
+                (title, keys)
+            }
         };
         if let Some((tone, text)) = &self.notice {
             let style = if *tone == Tone::Fail { s.fail } else { s.warn };
@@ -1070,16 +1081,35 @@ mod tests {
     }
 
     fn set_states(t: &TempDir, first: &str, second: &str) {
+        change_states(t, |i| [first, second][i].into());
+    }
+
+    fn held_states(t: &TempDir) -> Vec<String> {
+        let (_, record) = record(t);
+        let files = record["files"]["shutterstock"].as_array().unwrap();
+        let status = |f: &serde_json::Value| f["status"].as_str().unwrap().to_owned();
+        files.iter().map(status).collect()
+    }
+
+    fn record(t: &TempDir) -> (PathBuf, serde_json::Value) {
         let path = std::fs::read_dir(paths::uploads_dir(&t.0))
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .find(|p| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.starts_with("upload-") && name.ends_with(".json")
+            })
             .unwrap();
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let files = &mut record["files"]["shutterstock"];
-        files[0]["status"] = first.into();
-        files[1]["status"] = second.into();
+        let record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        (path, record)
+    }
+
+    fn change_states(t: &TempDir, status: impl Fn(usize) -> String) {
+        let (path, mut record) = record(t);
+        let files = record["files"]["shutterstock"].as_array_mut().unwrap();
+        for (i, file) in files.iter_mut().enumerate() {
+            file["status"] = status(i).into();
+        }
         paths::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
     }
 
@@ -1169,11 +1199,13 @@ mod tests {
         w.on_key(&ctx, key(KeyCode::Enter));
         assert!(drawn_history(&w, &ctx).contains("Not found: 1"));
         w.on_key(&ctx, key(KeyCode::Char('4')));
+        assert_eq!(w.screen, Screen::Actions, "nothing is held");
+        w.on_key(&ctx, key(KeyCode::Char('5')));
         assert!(drawn_history(&w, &ctx).contains("Forget the missing files"));
         w.on_key(&ctx, key(KeyCode::Char('2')));
         assert!(drawn_history(&w, &ctx).contains("Shutterstock 0/1"));
         w.on_key(&ctx, key(KeyCode::Enter));
-        w.on_key(&ctx, key(KeyCode::Char('5')));
+        w.on_key(&ctx, key(KeyCode::Char('6')));
         w.on_key(&ctx, key(KeyCode::Char('2')));
         assert_eq!(w.screen, Screen::Sources);
         assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
@@ -1196,6 +1228,91 @@ mod tests {
             assert!(shown.contains("Check with the agency first"));
         }
         assert!(w.plan.unwrap().previews()[0].send.is_empty());
+    }
+
+    #[test]
+    fn held_files_are_settled_one_at_a_time() {
+        for (lang, check) in [
+            ("en_US", "Check held files (2)"),
+            ("id_ID", "Periksa berkas yang ditahan (2)"),
+        ] {
+            let (t, _, _) = unfinished();
+            let ctx = Ctx::new(Some(t.0.clone()), Some(lang.into()), None);
+            set_states(&t, "unconfirmed", "cleanup");
+            let mut w = UploadWizard::new(&ctx, "");
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert!(drawn_history(&w, &ctx).contains(check));
+            w.on_key(&ctx, key(KeyCode::Char('4')));
+            let list = drawn_history(&w, &ctx);
+            assert!(list.contains("› a.mp4") && list.contains("b.mp4"), "{list}");
+            assert!(list.contains(ctx.msgs.get("upload.record.cleanup")));
+
+            // Two presses of Enter leave everything as it was.
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert!(drawn_history(&w, &ctx).contains(ctx.msgs.get("upload.record.twice")));
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert_eq!(w.screen, Screen::Held);
+            assert_eq!(held_states(&t), ["unconfirmed", "cleanup"]);
+
+            w.on_key(&ctx, key(KeyCode::Down));
+            w.on_key(&ctx, key(KeyCode::Enter));
+            assert!(drawn_history(&w, &ctx).contains("b.mp4"));
+            w.on_key(&ctx, key(KeyCode::Char('2')));
+            assert_eq!(w.screen, Screen::Held);
+            assert_eq!(held_states(&t), ["unconfirmed", "pending"]);
+            let list = drawn_history(&w, &ctx);
+            assert!(!list.contains("b.mp4"), "{list}");
+
+            w.on_key(&ctx, key(KeyCode::Enter));
+            let step = w.on_key(&ctx, key(KeyCode::Char('1')));
+            assert!(step.print.is_empty());
+            assert_eq!(w.screen, Screen::Actions, "one file is still to send");
+            assert_eq!(held_states(&t), ["sent", "pending"]);
+            w.on_key(&ctx, key(KeyCode::Char('1')));
+            assert_eq!(w.plan.as_ref().unwrap().previews()[0].send, [1]);
+        }
+    }
+
+    #[test]
+    fn settling_the_last_file_as_arrived_ends_the_upload() {
+        let (t, ctx, _) = unfinished();
+        set_states(&t, "sent", "unconfirmed");
+        let mut w = UploadWizard::new(&ctx, "");
+        for code in [KeyCode::Enter, KeyCode::Char('4'), KeyCode::Enter] {
+            w.on_key(&ctx, key(code));
+        }
+        let step = w.on_key(&ctx, key(KeyCode::Char('1')));
+        assert!(step.print[0].text.contains("The upload is finished"));
+        assert!(!step.close);
+        assert_eq!(w.screen, Screen::Sources);
+        assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_long_list_of_held_files_scrolls_under_its_first_line() {
+        let (t, ctx, folder) = unfinished();
+        for i in 0..20 {
+            t.write(&format!("batch/c{i:02}.mp4"), b"c");
+        }
+        let records = Records::new(&t.0);
+        records.discard(&records.unfinished().unwrap()[0]).unwrap();
+        let source = Source {
+            path: folder,
+            subfolders: false,
+        };
+        let targets = [vec![xspace_upload::agency::find("shutterstock").unwrap()]];
+        let plan = Plan::new(ctx.dir.as_deref(), &[source], &targets, Mode::Remaining);
+        drop(plan.unwrap().reserve().unwrap());
+        change_states(&t, |_| "unconfirmed".into());
+        let mut w = UploadWizard::new(&ctx, "");
+        for code in [KeyCode::Enter, KeyCode::Char('4'), KeyCode::Up] {
+            w.on_key(&ctx, key(code));
+        }
+        let view = w.view(&ctx, &Styles::new(false), 80);
+        let shown = ui::tests::drawn_at(view, 80, 24);
+        assert!(shown.contains("› c19.mp4"), "{shown}");
+        assert!(shown.contains("in the agency's portal"), "{shown}");
+        assert!(!shown.contains("a.mp4"), "{shown}");
     }
 
     #[test]

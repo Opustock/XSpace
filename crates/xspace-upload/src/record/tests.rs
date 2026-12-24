@@ -248,6 +248,69 @@ fn unsafe_outcomes_are_never_automatic_retries_or_takeovers() {
 }
 
 #[test]
+fn a_held_file_is_settled_alone_as_arrived_or_to_send_again() {
+    let (dir, records) = batch();
+    let mut old = create(&dir, &records);
+    let files = old.files.get_mut("adobe").unwrap();
+    files[0].status = Status::Unconfirmed;
+    files[1].status = Status::Cleanup;
+    save(&records, &mut old);
+    let [a, b] = &old.files["adobe"][..] else {
+        unreachable!()
+    };
+    let next = records.settle(&old, "adobe", &b.path, false).unwrap();
+    assert_eq!(next.files["adobe"][0], *a);
+    assert_eq!(next.files["adobe"][1].status, Status::Pending);
+    let plan = records.resume(&next, Mode::Remaining).unwrap();
+    assert_eq!(plan.previews()[0].send, [1]);
+    assert_eq!(plan.notes(find("adobe").unwrap()).unconfirmed, 1);
+
+    let last = records.settle(&next, "adobe", &a.path, true).unwrap();
+    assert_eq!(last.files["adobe"][0].status, Status::Sent);
+    assert_eq!(last.files["adobe"][0].sent_ms, Some(old.created));
+    assert!(last.completed.is_none());
+}
+
+#[test]
+fn only_a_held_file_in_the_current_record_can_be_settled() {
+    let (dir, records) = batch();
+    let mut old = create(&dir, &records);
+    old.files.get_mut("adobe").unwrap()[0].status = Status::Unconfirmed;
+    save(&records, &mut old);
+    let [a, b] = &old.files["adobe"][..] else {
+        unreachable!()
+    };
+    assert!(records.settle(&old, "adobe", &b.path, true).is_err());
+    assert!(records.settle(&old, "dreamstime", &a.path, true).is_err());
+    let lock = records.lock_upload(old.id).unwrap();
+    assert!(records.settle(&old, "adobe", &a.path, true).is_err());
+    drop(lock);
+    let next = records.settle(&old, "adobe", &a.path, false).unwrap();
+    assert!(records.settle(&old, "adobe", &a.path, true).is_err());
+    assert_eq!(records.unfinished().unwrap(), [next]);
+}
+
+#[test]
+fn settling_the_last_file_finishes_the_upload() {
+    let (dir, records) = batch();
+    let mut old = create(&dir, &records);
+    let files = old.files.get_mut("adobe").unwrap();
+    files[0].status = Status::Sent;
+    files[1].status = Status::Unconfirmed;
+    old.created -= 86_400_000;
+    save(&records, &mut old);
+    let path = &old.files["adobe"][1].path;
+    let done = records.settle(&old, "adobe", path, true).unwrap();
+    assert!(done.finished());
+    assert!(records.unfinished().unwrap().is_empty());
+    let plan = review(&dir, &["adobe"], Mode::Remaining);
+    assert_eq!(
+        plan.notes(find("adobe").unwrap()).recent_ms,
+        Some(old.created)
+    );
+}
+
+#[test]
 fn ownership_moves_only_for_the_same_path_and_agency_on_confirmation() {
     let (dir, records) = batch();
     drop(

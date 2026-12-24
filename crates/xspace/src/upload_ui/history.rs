@@ -8,7 +8,10 @@ use std::io;
 
 use super::*;
 use crate::output::Output;
-use xspace_upload::{agency, record::Status};
+use xspace_upload::{
+    agency,
+    record::{Entry, Status},
+};
 
 fn sources(ctx: &Ctx, upload: &Upload, width: usize) -> String {
     let sources = upload.sources();
@@ -46,6 +49,33 @@ fn summary(upload: &Upload) -> Vec<String> {
             )
         })
         .collect()
+}
+
+fn held(upload: &Upload) -> Vec<(&'static Agency, &Entry)> {
+    upload
+        .files()
+        .iter()
+        .flat_map(|(id, entries)| {
+            let agency = agency::find(id).unwrap();
+            entries.iter().map(move |e| (agency, e))
+        })
+        .filter(|(_, e)| e.status.held())
+        .collect()
+}
+
+/// A held file's name, and under it its agency, size and why it's held.
+fn held_lines(ctx: &Ctx, agency: &Agency, file: &Entry, width: usize) -> [String; 2] {
+    let m = &ctx.msgs;
+    let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+    let why = if file.status == Status::Cleanup {
+        "upload.record.cleanup"
+    } else {
+        "upload.record.unconfirmed"
+    };
+    [
+        ui::fit_left(&upload::escaped(&name), width),
+        format!("{} · {} · {}", agency.name, m.size(file.size), m.get(why)),
+    ]
 }
 
 fn details(ctx: &Ctx, upload: &Upload) -> Output {
@@ -153,11 +183,14 @@ impl UploadWizard {
     pub(super) fn actions(&mut self, ctx: &Ctx) {
         let m = &ctx.msgs;
         let forget = Item::new(m.get("upload.record.forget"));
+        let count = held(&self.history[self.selected]).len();
+        let check = Item::new(m.fmt("upload.record.check", &[("count", &m.count(count as u64))]));
         self.menu = Menu::new(
             vec![
                 Item::new(m.get("upload.record.remaining")),
                 Item::new(m.get("upload.record.all")),
                 Item::new(m.get("upload.ui.details")),
+                if count == 0 { check.disabled() } else { check },
                 if self.history[self.selected].missing() == 0 {
                     forget.disabled()
                 } else {
@@ -169,6 +202,30 @@ impl UploadWizard {
             true,
         );
         self.screen = Screen::Actions;
+    }
+
+    fn check_held(&mut self, at: usize) {
+        let files = held(&self.history[self.selected]);
+        self.menu = Menu::new(files.iter().map(|_| Item::new("")).collect(), false);
+        self.menu.selected = at.min(files.len() - 1);
+        self.screen = Screen::Held;
+    }
+
+    /// Back to the files still held, or to the upload when none are left.
+    fn settled(&mut self, ctx: &Ctx, at: usize, updated: Upload) -> Step {
+        if updated.finished() {
+            *self = Self::new(ctx, "");
+            let text = ctx.msgs.get("upload.record.finished");
+            return Step::print(vec![out(Tone::Ok, text)]);
+        }
+        let left = held(&updated).len();
+        self.history[self.selected] = updated;
+        if left == 0 {
+            self.actions(ctx);
+        } else {
+            self.check_held(at);
+        }
+        Step::stay()
     }
 
     fn confirm(&mut self, ctx: &Ctx, missing: bool) {
@@ -236,10 +293,41 @@ impl UploadWizard {
                 Pick::Chose(2) => {
                     return Ok(Step::print(details(ctx, &self.history[self.selected])));
                 }
-                Pick::Chose(3) => self.confirm(ctx, true),
-                Pick::Chose(4) => self.confirm(ctx, false),
-                Pick::Chose(5) | Pick::Back => self.screen = Screen::History,
+                Pick::Chose(3) => self.check_held(0),
+                Pick::Chose(4) => self.confirm(ctx, true),
+                Pick::Chose(5) => self.confirm(ctx, false),
+                Pick::Chose(6) | Pick::Back => self.screen = Screen::History,
                 _ => (),
+            },
+            Screen::Held => match self.menu.on_key(key) {
+                Pick::Chose(at) => {
+                    self.menu = Menu::new(
+                        [
+                            "upload.record.arrived",
+                            "upload.record.again",
+                            "upload.record.later",
+                        ]
+                        .iter()
+                        .map(|key| Item::new(ctx.msgs.get(key)))
+                        .collect(),
+                        true,
+                    );
+                    // Enter pressed twice must not decide anything.
+                    self.menu.selected = 2;
+                    self.screen = Screen::Settle(at);
+                }
+                Pick::Back => self.actions(ctx),
+                Pick::None => (),
+            },
+            Screen::Settle(at) => match self.menu.on_key(key) {
+                Pick::Chose(i @ 0..=1) => {
+                    let upload = &self.history[self.selected];
+                    let (agency, file) = held(upload)[at];
+                    let updated = records().settle(upload, agency.id, &file.path, i == 0)?;
+                    return Ok(self.settled(ctx, at, updated));
+                }
+                Pick::Back | Pick::Chose(_) => self.check_held(at),
+                Pick::None => (),
             },
             Screen::Confirm { missing } => match self.menu.on_key(key) {
                 Pick::Chose(1) => {
@@ -280,13 +368,15 @@ impl UploadWizard {
         Ok(Step::stay())
     }
 
+    /// The title, the keys, and for a list that can scroll the line to keep in
+    /// sight.
     pub(super) fn history_view(
         &self,
         ctx: &Ctx,
         s: &Styles,
         body: &mut Vec<Line<'static>>,
         inner: usize,
-    ) -> (&'static str, &'static str) {
+    ) -> (&'static str, &'static str, Option<u16>) {
         let m = &ctx.msgs;
         match self.screen {
             Screen::History => {
@@ -325,7 +415,48 @@ impl UploadWizard {
                     format!("{mark}{}", m.get("upload.record.new")),
                     style,
                 ));
-                ("upload.record.title", "upload.record.keys.list")
+                ("upload.record.title", "upload.record.keys.list", None)
+            }
+            Screen::Held => {
+                body.push(Line::styled(m.get("upload.record.look").to_owned(), s.warn));
+                body.push(Line::raw(""));
+                let mut focus = None;
+                for (i, (agency, file)) in
+                    held(&self.history[self.selected]).into_iter().enumerate()
+                {
+                    let (mark, style) = if i == self.menu.selected {
+                        focus = Some(body.len() as u16);
+                        ("› ", s.selected())
+                    } else {
+                        ("  ", Style::default())
+                    };
+                    let [name, about] = held_lines(ctx, agency, file, inner.saturating_sub(2));
+                    body.push(Line::styled(format!("{mark}{name}"), style));
+                    body.push(Line::styled(format!("  {about}"), s.dim));
+                }
+                (
+                    "upload.record.check_title",
+                    "upload.record.keys.held",
+                    focus,
+                )
+            }
+            Screen::Settle(at) => {
+                let (agency, file) = held(&self.history[self.selected])[at];
+                let [name, about] = held_lines(ctx, agency, file, inner);
+                body.push(Line::raw(name));
+                body.push(Line::styled(about, s.dim));
+                body.push(Line::raw(""));
+                body.push(Line::styled(
+                    m.get("upload.record.twice").to_owned(),
+                    s.warn,
+                ));
+                body.push(Line::raw(""));
+                body.extend(self.menu.lines(s));
+                (
+                    "upload.record.check_title",
+                    "upload.record.keys.settle",
+                    None,
+                )
             }
             Screen::Actions | Screen::Confirm { .. } => {
                 let upload = &self.history[self.selected];
@@ -361,12 +492,7 @@ impl UploadWizard {
                         ));
                     }
                 }
-                if upload
-                    .files()
-                    .values()
-                    .flatten()
-                    .any(|e| matches!(e.status, Status::Cleanup | Status::Unconfirmed))
-                {
+                if upload.files().values().flatten().any(|e| e.status.held()) {
                     body.push(Line::styled(m.get("upload.record.hold").to_owned(), s.warn));
                 }
                 if let Screen::Confirm { missing } = self.screen {
@@ -380,17 +506,21 @@ impl UploadWizard {
                     } else {
                         "upload.record.confirm"
                     };
-                    (title, "upload.record.keys.confirm")
+                    (title, "upload.record.keys.confirm", None)
                 } else {
                     body.push(Line::raw(""));
                     body.extend(self.menu.lines(s));
-                    ("upload.record.unfinished", "upload.record.keys.actions")
+                    (
+                        "upload.record.unfinished",
+                        "upload.record.keys.actions",
+                        None,
+                    )
                 }
             }
             Screen::Repeat => {
                 body.push(Line::raw(m.get("upload.record.repeat").to_owned()));
                 body.extend(self.menu.lines(s));
-                ("upload.record.title", "upload.ui.keys.review")
+                ("upload.record.title", "upload.ui.keys.review", None)
             }
             _ => unreachable!(),
         }

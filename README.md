@@ -128,7 +128,8 @@ How XSpace keeps a batch safe:
   reached the server has been removed.
 - A file whose name is already at the agency is never overwritten.
 - When XSpace can't be sure, it holds the file instead of sending it again, marked "Delivery uncertain" or "A partial
-  file may remain". Check with the agency before you send it again.
+  file may remain". Look for it in the agency's portal, then open the unfinished upload in `/upload` and pick "Check
+  held files" to mark it as arrived or send it again.
 - After three files in a row fail at one agency, XSpace stops sending there. The other agencies carry on.
 - Slow transfers are marked, not restarted.
 - A finished upload is remembered for 30 days. Sending the same files again shows when they went, but doesn't stop

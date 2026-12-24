@@ -41,7 +41,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn held(&self) -> bool {
+    pub fn held(&self) -> bool {
         matches!(self, Self::Unconfirmed | Self::Cleanup)
     }
 }
@@ -88,6 +88,10 @@ impl Upload {
 
     pub fn files(&self) -> &BTreeMap<String, Vec<Entry>> {
         &self.files
+    }
+
+    pub fn finished(&self) -> bool {
+        self.completed.is_some()
     }
 
     pub fn missing(&self) -> usize {
@@ -379,6 +383,37 @@ impl Records {
             entries.retain(|e| e.status != Status::Missing);
         }
         self.save(&mut updated)
+    }
+
+    /// Ends the hold on one file once the user has looked for it at the agency:
+    /// it either arrived or may be sent again. Sending still refuses a name
+    /// that is taken there.
+    pub fn settle(
+        &self,
+        upload: &Upload,
+        agency: &str,
+        path: &Path,
+        arrived: bool,
+    ) -> io::Result<Upload> {
+        let catalog = self.catalog()?;
+        catalog.read()?;
+        let _lock = self.current(upload)?;
+        let mut updated = upload.clone();
+        let entry = updated
+            .files
+            .get_mut(agency)
+            .and_then(|entries| entries.iter_mut().find(|e| e.path == path))
+            .filter(|e| e.status.held())
+            .ok_or_else(invalid)?;
+        entry.status = if arrived {
+            Status::Sent
+        } else {
+            Status::Pending
+        };
+        // The attempt's own time wasn't kept. It can't be before the upload.
+        entry.sent_ms = arrived.then_some(upload.created);
+        self.save(&mut updated)?;
+        Ok(updated)
     }
 
     /// Folder defaults aren't a history of individual file names.
