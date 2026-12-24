@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
 - Ctrl+C during `xspace upload` lets the files in progress finish, and a second Ctrl+C stops at once.
 - On Windows, pressing Ctrl+C again no longer ends `xspace upload` before it has removed partial files.
 - "Check held files" in an unfinished upload settles each held file on its own: it's at the agency, or it goes with the rest.
