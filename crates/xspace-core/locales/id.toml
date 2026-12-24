@@ -125,6 +125,7 @@
 "upload.send.continue" = "Lanjutkan upload"
 "upload.send.wait" = "Tetap tunggu"
 "upload.send.finishing" = "Menyelesaikan berkas yang sedang jalan"
+"upload.send.press_again" = "Menyelesaikan berkas yang sedang jalan, bisa beberapa menit. Tekan Ctrl+C lagi untuk berhenti sekarang."
 "upload.send.cleaning" = "Berhenti dan memeriksa sisa berkas"
 "upload.send.finished" = "Upload selesai"
 "upload.send.incomplete" = "Upload belum selesai"

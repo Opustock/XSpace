@@ -144,8 +144,8 @@ xspace upload batch --to dreamstime --yes                  # sends without askin
 ```
 
 `--subfolders` takes the files in subfolders too. `--all` also takes files already sent in an unfinished upload.
-Without a terminal, XSpace sends only with `--yes`. `--dry-run` never sends. Ctrl+C stops at once and removes partial
-files where it can.
+Without a terminal, XSpace sends only with `--yes`. `--dry-run` never sends. Ctrl+C finishes the files in progress, then
+stops. Pressing it again stops at once and removes partial files where it can.
 
 Exit codes: 0 when everything was sent or the preview is valid, 1 when the upload was cancelled, failed or didn't
 finish, and 2 for a wrong folder, agency or account.

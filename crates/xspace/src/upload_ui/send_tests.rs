@@ -217,12 +217,13 @@ fn the_interrupt_handler_must_be_ready_before_the_cli_claims_any_files() {
     for signal in [Ok(()), Err(std::io::Error::other("no signal handler"))] {
         let plan = review(&ctx, &t).plan.unwrap();
         let ready = send::prepare(&ctx, &plan).unwrap();
+        let mut signal = Some(signal);
         let rc = runtime.block_on(upload::transmit(
             &ctx,
             ready,
             plan,
             |_| (),
-            std::future::ready(signal),
+            || std::future::ready(signal.take().unwrap()),
         ));
         assert_eq!(rc, 1);
         assert_eq!(server.state().logins, 0);
@@ -231,7 +232,7 @@ fn the_interrupt_handler_must_be_ready_before_the_cli_claims_any_files() {
 }
 
 #[test]
-fn cli_interrupt_waits_for_cleanup_before_returning_one() {
+fn a_second_cli_interrupt_cuts_the_file_and_waits_for_cleanup() {
     let (runtime, server) = local(SftpBehavior {
         stall_after: Some(1),
         ..Default::default()
@@ -241,7 +242,7 @@ fn cli_interrupt_waits_for_cleanup_before_returning_one() {
     let ctx = context(&t, server.port, "en_US");
     let plan = review(&ctx, &t).plan.unwrap();
     let ready = send::prepare(&ctx, &plan).unwrap();
-    let signal = async {
+    let signal = async || {
         assert!(
             server
                 .saw(|s| s.files.get("clip.mp4").is_some_and(|f| !f.is_empty()))
@@ -265,12 +266,63 @@ fn cli_interrupt_waits_for_cleanup_before_returning_one() {
         .unwrap()
     });
     assert_eq!(rc, 1);
-    assert!(printed.iter().any(|s| s.contains("Upload stopped")));
+    let line = |text| printed.iter().position(|s| s.contains(text)).unwrap();
+    assert!(line("Press Ctrl+C again") < line("Stopping and checking"));
+    assert!(line("Stopping and checking") < line("Upload stopped"));
     assert_eq!(
         server.state().requests,
         ["open clip.mp4", "remove clip.mp4"]
     );
     assert!(server.state().files.is_empty());
+}
+
+#[test]
+fn one_cli_interrupt_finishes_the_file_in_progress_and_starts_no_other() {
+    let (runtime, server) = local(SftpBehavior {
+        write_pause: Some(Duration::from_millis(20)),
+        ..Default::default()
+    });
+    let t = TempDir::new();
+    t.write("batch/first.mp4", &vec![1; 1 << 20]);
+    t.write("batch/second.mp4", b"second");
+    let ctx = context(&t, server.port, "en_US");
+    let plan = review(&ctx, &t).plan.unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    let mut presses = 0;
+    let signal = || {
+        presses += 1;
+        let first = presses == 1;
+        let server = &server;
+        async move {
+            if !first {
+                std::future::pending::<()>().await;
+            }
+            assert!(server.saw(|s| s.files.contains_key("first.mp4")).await);
+            Ok(())
+        }
+    };
+    let mut printed = Vec::new();
+    let rc = runtime.block_on(upload::transmit(
+        &ctx,
+        ready,
+        plan,
+        |o| printed.extend(o.iter().map(|l| l.text.clone())),
+        signal,
+    ));
+    assert_eq!(rc, 1);
+    assert_eq!(
+        server.state().requests,
+        ["open first.mp4", "close first.mp4"]
+    );
+    assert_eq!(server.state().files["first.mp4"], vec![1; 1 << 20]);
+    assert!(printed.iter().any(|s| s.contains("Press Ctrl+C again")));
+    assert!(
+        !printed.iter().any(|s| s.contains("partial")),
+        "{printed:?}"
+    );
+    let record = Records::new(&t.0).unfinished().unwrap().remove(0);
+    let states = record.files()["adobe"].iter().map(|e| &e.status);
+    assert!(states.eq([&Status::Sent, &Status::Pending]));
 }
 
 #[test]

@@ -125,6 +125,7 @@
 "upload.send.continue" = "Keep uploading"
 "upload.send.wait" = "Keep waiting"
 "upload.send.finishing" = "Finishing current files"
+"upload.send.press_again" = "Finishing the files in progress, which can take a few minutes. Press Ctrl+C again to stop now."
 "upload.send.cleaning" = "Stopping and checking for partial files"
 "upload.send.finished" = "Upload finished"
 "upload.send.incomplete" = "Upload incomplete"

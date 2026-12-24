@@ -14,6 +14,7 @@ use xspace_upload::{
     preview::{AgencyPreview, Caution, Refusal},
     record::{Mode, Notes, Plan},
     scan::{File, Scan, Source, SourceProblem},
+    schedule::Stop,
 };
 
 use crate::{
@@ -124,20 +125,21 @@ pub fn run(
         say(&vec![out(Tone::Fail, m.get("upload.send.thread_error"))]);
         return 1;
     };
-    runtime.block_on(transmit(ctx, ready, plan, say, tokio::signal::ctrl_c()))
+    runtime.block_on(transmit(ctx, ready, plan, say, tokio::signal::ctrl_c))
 }
 
-pub(crate) async fn transmit(
+/// The first interrupt lets the files in progress finish, the second cuts them.
+pub(crate) async fn transmit<F: Future<Output = std::io::Result<()>>>(
     ctx: &Ctx,
     ready: send::Ready,
     plan: Plan,
     mut say: impl FnMut(&Output),
-    interrupt: impl std::future::Future<Output = std::io::Result<()>>,
+    mut interrupted: impl FnMut() -> F,
 ) -> u8 {
     let m = &ctx.msgs;
     // ctrl_c installs its handler on the first poll. Do that before the
     // worker can issue any remote writes, not on the first progress tick.
-    tokio::pin!(interrupt);
+    let mut interrupt = std::pin::pin!(interrupted());
     tokio::select! {
         biased;
         result = &mut interrupt => {
@@ -156,9 +158,15 @@ pub(crate) async fn transmit(
     };
     while !task.batch.done() {
         tokio::select! {
-            _ = &mut interrupt, if task.batch.stop.is_none() => {
-                task.stop(ctx, xspace_upload::schedule::Stop::Now);
-                say(&vec![out(Tone::Warn, m.get("upload.send.cleaning"))]);
+            _ = &mut interrupt, if task.batch.stop != Some(Stop::Now) => {
+                interrupt.set(interrupted());
+                let (how, key) = if task.batch.stop.is_none() {
+                    (Stop::AfterCurrent, "upload.send.press_again")
+                } else {
+                    (Stop::Now, "upload.send.cleaning")
+                };
+                task.stop(ctx, how);
+                say(&vec![out(Tone::Warn, m.get(key))]);
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => ()
         }
