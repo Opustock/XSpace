@@ -19,11 +19,12 @@ use crate::{paths, time};
 
 /// The fields a log line may carry. `reason` is a fixed code and `code` a
 /// server's reply or status code, never the server's text, which can hold
-/// names.
+/// names. For a file held to be checked, `cause` is why its transfer broke off
+/// and `found` what the server then had under its name.
 pub const FIELDS: &[&str] = &[
     "v", "at", "event", "session", "cmd", "rc", "dur_ms", "version", "os", "arch", "lang", "lvl",
     "agency", "stage", "reason", "code", "tls", "files", "bytes", "bps", "attempt", "resumed",
-    "by_size", "trickled",
+    "by_size", "trickled", "cause", "found",
 ];
 
 /// Log files older than this many months are removed when a session starts.

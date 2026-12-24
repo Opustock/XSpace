@@ -154,9 +154,18 @@ pub enum Failure {
     Changed,
     Exists,
     Trickle,
-    Unconfirmed,
+    Unconfirmed(Held),
     /// Couldn't establish that the partial file is gone. Don't send again.
-    Cleanup(Option<Arc<check::Error>>),
+    Cleanup(Held, Option<Arc<check::Error>>),
+}
+
+/// What is known about a file held for the user to check. Codes for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// Why its transfer broke off.
+    pub cause: &'static str,
+    /// What a new login saw under its name.
+    pub found: &'static str,
 }
 
 impl Failure {
@@ -167,8 +176,27 @@ impl Failure {
             Self::Changed => "changed",
             Self::Exists => "exists",
             Self::Trickle => "trickle",
-            Self::Unconfirmed => "unconfirmed",
-            Self::Cleanup(_) => "cleanup",
+            Self::Unconfirmed(_) => "unconfirmed",
+            Self::Cleanup(..) => "cleanup",
+        }
+    }
+
+    pub fn held(&self) -> Option<Held> {
+        match self {
+            Self::Unconfirmed(held) | Self::Cleanup(held, _) => Some(*held),
+            _ => None,
+        }
+    }
+
+    /// `reason()`, or what lost the final reply.
+    fn cause(&self) -> &'static str {
+        match self {
+            Self::Connection(e) => match e.as_ref() {
+                check::Error::Ftps(ftps::Error::Unconfirmed(why))
+                | check::Error::Sftp(sftp::Error::Unconfirmed(why)) => why,
+                e => e.reason(),
+            },
+            _ => self.reason(),
         }
     }
 
@@ -529,6 +557,7 @@ impl Job {
                 job: &self,
                 index,
                 attempt: 1,
+                cause: "",
                 trickled: AtomicBool::new(false),
             };
             // A crash after STOR but before Done must not cause an automatic resend.
@@ -542,7 +571,7 @@ impl Job {
             let started = Instant::now();
             let outcome = item.send(&mut open, &mut stop).await;
             let retire = match &outcome {
-                Outcome::Failed(Failure::Connection(e) | Failure::Cleanup(Some(e)))
+                Outcome::Failed(Failure::Connection(e) | Failure::Cleanup(_, Some(e)))
                     if open.is_none() && transient(e) =>
                 {
                     Some(e.clone())
@@ -581,6 +610,8 @@ struct Item<'a> {
     job: &'a Job,
     index: usize,
     attempt: u8,
+    /// Why the previous attempt failed.
+    cause: &'static str,
     trickled: AtomicBool,
 }
 
@@ -632,6 +663,7 @@ impl Item<'_> {
                 return Outcome::Stopped;
             }
             let after = backoff(self.attempt);
+            self.cause = error.cause();
             self.report(State::Retrying { error, after });
             tokio::select! {
                 biased;

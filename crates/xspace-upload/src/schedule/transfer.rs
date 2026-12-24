@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use super::{
-    ATTEMPTS, Event, Failure, File, Item, Job, Open, Outcome, Signal, State, Stop, backoff,
+    ATTEMPTS, Event, Failure, File, Held, Item, Job, Open, Outcome, Signal, State, Stop, backoff,
     pace::Window, stopping,
 };
 use crate::{agency::Protocol, check::Error, ftps, net::Reached, sftp};
@@ -156,7 +156,13 @@ impl Item<'_> {
         match client.size(name).await {
             Ok(None) => Ok(body),
             // On a retry the name may hold what an earlier attempt left.
-            Ok(Some(_)) if self.attempt > 1 => Err(Failure::Cleanup(None)),
+            Ok(seen @ Some(_)) if self.attempt > 1 => {
+                let held = Held {
+                    cause: self.cause,
+                    found: found(seen, self.job.files[self.index].size),
+                };
+                Err(Failure::Cleanup(held, None))
+            }
             Ok(Some(_)) => Err(Failure::Exists),
             Err(error) => {
                 *open = None;
@@ -229,21 +235,34 @@ impl Item<'_> {
             drop(old);
             self.recover(open, &name, file.size, uncertain).await
         };
-        match timeout(CLEANUP_LIMIT, repair).await {
-            Err(_) => Outcome::Failed(Failure::Cleanup(None)),
-            Ok(Err(e)) => Outcome::Failed(Failure::Cleanup(Some(e))),
-            Ok(Ok(Remote::Whole)) if sent == file.size && lost => Outcome::Sent {
+        let mut held = Held {
+            cause: match &outcome {
+                Outcome::Failed(error) => error.cause(),
+                _ => "stopped",
+            },
+            found: "unknown",
+        };
+        let remote = match timeout(CLEANUP_LIMIT, repair).await {
+            Err(_) => return Outcome::Failed(Failure::Cleanup(held, None)),
+            Ok(Err(e)) => return Outcome::Failed(Failure::Cleanup(held, Some(e))),
+            Ok(Ok((remote, seen))) => {
+                held.found = found(seen, file.size);
+                remote
+            }
+        };
+        match remote {
+            Remote::Whole if sent == file.size && lost => Outcome::Sent {
                 resumed: None,
                 by_size: true,
             },
-            Ok(Ok(Remote::Whole | Remote::Unconfirmed)) => Outcome::Failed(Failure::Unconfirmed),
-            Ok(Ok(Remote::Unsafe)) => Outcome::Failed(Failure::Cleanup(None)),
+            Remote::Whole | Remote::Unconfirmed => Outcome::Failed(Failure::Unconfirmed(held)),
+            Remote::Unsafe => Outcome::Failed(Failure::Cleanup(held, None)),
             // AWS can store the part it received long after a cut, even over
             // a complete retry. Only a part seen and removed is settled.
-            Ok(Ok(Remote::Absent)) if self.job.agency.protocol == Protocol::Sftp => {
-                Outcome::Failed(Failure::Cleanup(None))
+            Remote::Absent if self.job.agency.protocol == Protocol::Sftp => {
+                Outcome::Failed(Failure::Cleanup(held, None))
             }
-            Ok(Ok(Remote::Removed | Remote::Absent)) => outcome,
+            Remote::Removed | Remote::Absent => outcome,
         }
     }
 
@@ -294,14 +313,15 @@ impl Item<'_> {
 
     /// AWS can publish a partial file asynchronously after disconnection.
     /// Give it time to appear, never delete a full or larger file, and check
-    /// the result even when the server says the delete succeeded.
+    /// the result even when the server says the delete succeeded. Also returns
+    /// the size last seen before any delete.
     async fn recover(
         &self,
         open: &mut Option<Open>,
         name: &str,
         size: u64,
         uncertain: bool,
-    ) -> Result<Remote, Arc<Error>> {
+    ) -> Result<(Remote, Option<u64>), Arc<Error>> {
         let mut fresh = self
             .job
             .reconnect()
@@ -342,7 +362,7 @@ impl Item<'_> {
             }
         };
         *open = Some(fresh);
-        Ok(state)
+        Ok((state, seen))
     }
 }
 
@@ -352,6 +372,15 @@ enum Remote {
     Absent,
     Removed,
     Unsafe,
+}
+
+fn found(seen: Option<u64>, size: u64) -> &'static str {
+    match seen {
+        None => "absent",
+        Some(n) if n < size => "partial",
+        Some(n) if n == size => "whole",
+        Some(_) => "other",
+    }
 }
 
 fn interrupted(outcome: &Outcome) -> bool {
@@ -391,7 +420,7 @@ fn lost_reply(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Failed(Failure::Connection(e)) => matches!(
             e.as_ref(),
-            Error::Ftps(ftps::Error::Unconfirmed) | Error::Sftp(sftp::Error::Unconfirmed)
+            Error::Ftps(ftps::Error::Unconfirmed(_)) | Error::Sftp(sftp::Error::Unconfirmed(_))
         ),
         _ => false,
     }

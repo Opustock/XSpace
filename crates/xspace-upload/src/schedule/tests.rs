@@ -160,6 +160,24 @@ fn results(events: &[Event]) -> Vec<(&'static str, usize, u8, &'static str)> {
         .collect()
 }
 
+/// The cause and what was found, for each held file.
+fn held(events: &[Event]) -> Vec<(&'static str, &'static str)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::File {
+                state:
+                    State::Done {
+                        outcome: Outcome::Failed(error),
+                        ..
+                    },
+                ..
+            } => error.held().map(|h| (h.cause, h.found)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn largest_first_then_by_name_over_one_connection() {
     let batch = Batch::new(&[("z.mp4", 5), ("a.mov", 5), ("c.mp4", 9), ("x.txt", 15)]);
@@ -514,6 +532,7 @@ async fn a_name_taken_after_the_first_attempt_is_held_not_called_existing() {
     .await;
     let events = finish(&batch.ftp(&ca, server.port)).await;
     assert_eq!(results(&events), [("dreamstime", 0, 2, "cleanup")]);
+    assert_eq!(held(&events), [("refused", "partial")]);
     let state = server.state();
     assert_eq!(state.commands.iter().filter(|c| *c == "PASS").count(), 1);
     assert!(state.files["/video/a.mp4"].is_empty());
@@ -680,6 +699,7 @@ async fn an_ineffective_delete_blocks_the_retry_even_after_a_250() {
         .await;
         let events = finish(&batch.ftp(&ca, server.port)).await;
         assert_eq!(results(&events), [("dreamstime", 0, 1, "cleanup")]);
+        assert_eq!(held(&events), [("transfer", "partial")]);
         assert_eq!(server.state().aborted, 1);
         assert_eq!(server.state().files.len(), 1);
     }
@@ -745,6 +765,7 @@ async fn a_refused_reconnect_does_not_try_the_password_for_the_rest_of_the_queue
     server.state().logins.extend([230, 530]);
     let events = finish(&batch.ftp(&ca, server.port)).await;
     assert_eq!(results(&events), [("dreamstime", 0, 1, "cleanup")]);
+    assert_eq!(held(&events), [("transfer", "unknown")]);
     assert!(
         events
             .iter()
@@ -797,6 +818,9 @@ async fn lost_226_is_checked_on_a_new_connection_and_never_duplicated() {
         .await;
         let events = finish(&batch.ftp(&ca, server.port)).await;
         assert_eq!(results(&events), [("dreamstime", 0, 1, expected)]);
+        if move_files {
+            assert_eq!(held(&events), [("network", "absent")]);
+        }
         let state = server.state();
         assert_eq!(state.whole, ["/video/a.mp4"]);
         assert_eq!(state.commands.iter().filter(|s| *s == "PASS").count(), 2);
@@ -826,6 +850,7 @@ async fn a_shorter_replacement_after_a_lost_close_is_never_deleted_or_retried() 
         .insert("a.mp4".into(), b"other".to_vec());
     let events = finish(&run).await;
     assert_eq!(results(&events), [("adobe", 0, 1, "unconfirmed")]);
+    assert_eq!(held(&events), [("timeout", "partial")]);
     assert_eq!(server.state().requests, ["open a.mp4", "close a.mp4"]);
     assert_eq!(server.state().files["a.mp4"], b"other");
 }
@@ -847,6 +872,7 @@ async fn a_stop_after_the_last_write_is_not_proof_of_close() {
     run.stop(Stop::Now);
     let events = finish(&run).await;
     assert_eq!(results(&events), [("adobe", 0, 1, "unconfirmed")]);
+    assert_eq!(held(&events), [("stopped", "whole")]);
     assert_eq!(server.state().files["a.mp4"].len(), 256);
 }
 
@@ -904,6 +930,7 @@ async fn an_sftp_cut_with_no_part_in_sight_is_held_rather_than_sent_again() {
         [("adobe", 0, 1, "cleanup"), ("adobe", 1, 1, "sent")],
         "{events:?}"
     );
+    assert_eq!(held(&events), [("network", "absent")]);
     let state = server.state();
     assert_eq!(state.requests, ["open a.mp4", "open b.mp4", "close b.mp4"]);
     assert!(!state.files.contains_key("a.mp4"));

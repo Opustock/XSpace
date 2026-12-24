@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+- For a file held for you to check, the log says why its transfer broke off and what was then found at the agency.
+
 ## [0.1.0] - 2026-12-24
 
 - A terminal shell: type `/` for commands, with `/help`, `/about`, `/doctor` and `/settings`.

@@ -422,7 +422,10 @@ impl Batch {
                                 row.failed += 1;
                                 row.failed_bytes += size;
                                 let code = error.reason();
-                                if !matches!(code, "unconfirmed" | "cleanup") {
+                                if let Some(held) = error.held() {
+                                    fields.push(("cause", json!(held.cause)));
+                                    fields.push(("found", json!(held.found)));
+                                } else {
                                     self.retry.insert((agency, path.clone()));
                                 }
                                 let reason = match &error {

@@ -13,8 +13,13 @@ use crate::{
     agency::find,
     check::tests::{target, trust},
     scan::tests::TempDir,
-    schedule::{Event, Failure, Options, Outcome, Running, Stop},
+    schedule::{Event, Failure, Held, Options, Outcome, Running, Stop},
     testing::{SftpBehavior, SftpServer},
+};
+
+const HELD: Held = Held {
+    cause: "timeout",
+    found: "absent",
 };
 
 fn source(path: PathBuf) -> Source {
@@ -219,8 +224,8 @@ fn unsafe_outcomes_are_never_automatic_retries_or_takeovers() {
     let (dir, records) = batch();
     let mut old = create(&dir, &records);
     let files = old.files.get_mut("adobe").unwrap();
-    files[0].status = Status::from(&Outcome::Failed(Failure::Unconfirmed));
-    files[1].status = Status::from(&Outcome::Failed(Failure::Cleanup(None)));
+    files[0].status = Status::from(&Outcome::Failed(Failure::Unconfirmed(HELD)));
+    files[1].status = Status::from(&Outcome::Failed(Failure::Cleanup(HELD, None)));
     save(&records, &mut old);
     for mode in [Mode::Remaining, Mode::All] {
         for plan in [

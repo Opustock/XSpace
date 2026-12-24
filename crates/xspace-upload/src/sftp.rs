@@ -172,8 +172,9 @@ pub enum Error {
     /// The server didn't take the file: a write or its close failed.
     Transfer(Status),
     /// All of the file went out and its close was sent, but the server didn't
-    /// confirm it: it may have taken the file. Its size on the server tells.
-    Unconfirmed,
+    /// confirm it, for this reason: it may have taken the file. Its size on
+    /// the server tells.
+    Unconfirmed(&'static str),
     /// No write was confirmed for `Options::idle`.
     Stalled,
     /// The file being sent couldn't be read.
@@ -200,7 +201,7 @@ impl Error {
             Error::NoSftp => "no_sftp",
             Error::Refused(_) => "refused",
             Error::Transfer(_) => "transfer",
-            Error::Unconfirmed => "unconfirmed",
+            Error::Unconfirmed(_) => "unconfirmed",
             Error::Stalled => "stalled",
             Error::Source(_) => "source",
             Error::Changed => "changed",
@@ -466,7 +467,8 @@ impl Client {
             }
             // The server has all of the file, and may or may not have had
             // the close.
-            Err(_) | Ok(Err(_)) => Err(Error::Unconfirmed),
+            Err(_) => Err(Error::Unconfirmed(Error::Timeout.reason())),
+            Ok(Err(err)) => Err(Error::Unconfirmed(sftp_error(err).reason())),
         }
     }
 
@@ -1348,7 +1350,7 @@ mod tests {
             .store("/a.mov", &pattern(100_000)[..], 100_000, |_| {})
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Unconfirmed), "{err:?}");
+        assert!(matches!(err, Error::Unconfirmed("timeout")), "{err:?}");
         assert!(!client.usable());
         assert!(ended(&client).await);
         // All of it got there.
@@ -1514,7 +1516,7 @@ mod tests {
             recorded: None,
         };
         assert_eq!(changed.to_string(), "host_key_changed");
-        assert_eq!(Error::Unconfirmed.to_string(), "unconfirmed");
+        assert_eq!(Error::Unconfirmed("timeout").to_string(), "unconfirmed");
         assert_eq!(
             (Error::Stalled.to_string(), Error::Stalled.detail()),
             ("stalled".into(), None)

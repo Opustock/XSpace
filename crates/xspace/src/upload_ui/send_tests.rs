@@ -15,7 +15,7 @@ use xspace_upload::{
     agency::find,
     ftps::TlsVersion,
     record::Status,
-    schedule::{Event, Failure, MAX_CONNECTIONS, Outcome, State, Stop},
+    schedule::{Event, Failure, Held, MAX_CONNECTIONS, Outcome, State, Stop},
     testing::{PASSWORD, SftpBehavior, SftpServer, USER},
 };
 
@@ -829,7 +829,11 @@ fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
 fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
     let t = TempDir::new();
     let ctx = context(&t, 1, "en_US");
-    for error in [Failure::Unconfirmed, Failure::Cleanup(None)] {
+    let held = Held {
+        cause: "timeout",
+        found: "absent",
+    };
+    for error in [Failure::Unconfirmed(held), Failure::Cleanup(held, None)] {
         let mut batch = sample(&t, "adobe");
         let state = State::Done {
             outcome: Outcome::Failed(error),
@@ -853,6 +857,10 @@ fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
         assert!(!batch.problems[0].text.contains("net.reason."));
         assert!(!batch.success());
     }
+    let logged = logs(&t);
+    let told = logged.matches(r#""cause":"timeout""#).count();
+    assert_eq!(told, 2, "{logged}");
+    assert_eq!(logged.matches(r#""found":"absent""#).count(), 2);
 }
 
 #[test]

@@ -118,8 +118,8 @@ pub enum Error {
     Refused(Reply),
     /// The server refused the transfer.
     Transfer(Reply),
-    /// All the data went out, but the final reply was lost.
-    Unconfirmed,
+    /// All the data went out, but the final reply was lost, for this reason.
+    Unconfirmed(&'static str),
     /// Nothing went out for `Options::idle`.
     Stalled,
     /// The file being sent couldn't be read.
@@ -146,7 +146,7 @@ impl Error {
             Error::Unavailable(_) => "unavailable",
             Error::Refused(_) => "refused",
             Error::Transfer(_) => "transfer",
-            Error::Unconfirmed => "unconfirmed",
+            Error::Unconfirmed(_) => "unconfirmed",
             Error::Stalled => "stalled",
             Error::Source(_) => "source",
             Error::Changed => "changed",
@@ -424,7 +424,7 @@ impl Client {
         };
         let resumed = data.resumed;
         self.finish(data).await.map_err(|e| match e {
-            Error::Timeout | Error::Network(_) | Error::Protocol => Error::Unconfirmed,
+            Error::Timeout | Error::Network(_) | Error::Protocol => Error::Unconfirmed(e.reason()),
             other => other,
         })?;
         Ok(Stored {
