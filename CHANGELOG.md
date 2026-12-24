@@ -8,7 +8,7 @@ All notable changes to XSpace are recorded here. The format follows
 
 - Ctrl+C during `xspace upload` lets the files in progress finish, and a second Ctrl+C stops at once.
 - On Windows, pressing Ctrl+C again no longer ends `xspace upload` before it has removed partial files.
-- "Check held files" in an unfinished upload settles each held file on its own: it's at the agency, or it goes again.
+- "Check held files" in an unfinished upload settles each held file on its own: it's at the agency, or it goes with the rest.
 - For a file held for you to check, the log says why its transfer broke off and what was then found at the agency.
 
 ## [0.1.0] - 2026-12-24

@@ -164,7 +164,8 @@ pub enum Failure {
 pub struct Held {
     /// Why its transfer broke off.
     pub cause: &'static str,
-    /// What a new login saw under its name.
+    /// What a new login saw under its name, or `unknown` when that check
+    /// didn't finish.
     pub found: &'static str,
 }
 

@@ -44,6 +44,13 @@ impl Status {
     pub fn held(&self) -> bool {
         matches!(self, Self::Unconfirmed | Self::Cleanup)
     }
+
+    /// Only the user can find out what became of it. A name taken at the
+    /// agency can be the whole file or a part of it, and sending fails the
+    /// same way until the user has looked.
+    pub fn unsettled(&self) -> bool {
+        self.held() || matches!(self, Self::Failed(code) if code == "exists")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,7 +392,7 @@ impl Records {
         self.save(&mut updated)
     }
 
-    /// Ends the hold on one file once the user has looked for it at the agency:
+    /// Settles one file once the user has looked for it at the agency:
     /// it either arrived or may be sent again. Sending still refuses a name
     /// that is taken there.
     pub fn settle(
@@ -403,7 +410,7 @@ impl Records {
             .files
             .get_mut(agency)
             .and_then(|entries| entries.iter_mut().find(|e| e.path == path))
-            .filter(|e| e.status.held())
+            .filter(|e| e.status.unsettled())
             .ok_or_else(invalid)?;
         entry.status = if arrived {
             Status::Sent

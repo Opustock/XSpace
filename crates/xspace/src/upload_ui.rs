@@ -1104,11 +1104,11 @@ mod tests {
         (path, record)
     }
 
-    fn change_states(t: &TempDir, status: impl Fn(usize) -> String) {
+    fn change_states(t: &TempDir, status: impl Fn(usize) -> serde_json::Value) {
         let (path, mut record) = record(t);
         let files = record["files"]["shutterstock"].as_array_mut().unwrap();
         for (i, file) in files.iter_mut().enumerate() {
-            file["status"] = status(i).into();
+            file["status"] = status(i);
         }
         paths::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
     }
@@ -1256,7 +1256,15 @@ mod tests {
 
             w.on_key(&ctx, key(KeyCode::Down));
             w.on_key(&ctx, key(KeyCode::Enter));
-            assert!(drawn_history(&w, &ctx).contains("b.mp4"));
+            let about = drawn_history(&w, &ctx);
+            assert!(about.contains("b.mp4"));
+            for hint in [
+                "upload.record.late",
+                "upload.record.twice",
+                "upload.record.partial",
+            ] {
+                assert!(about.contains(ctx.msgs.get(hint)), "{about}");
+            }
             w.on_key(&ctx, key(KeyCode::Char('2')));
             assert_eq!(w.screen, Screen::Held);
             assert_eq!(held_states(&t), ["unconfirmed", "pending"]);
@@ -1286,6 +1294,29 @@ mod tests {
         assert!(!step.close);
         assert_eq!(w.screen, Screen::Sources);
         assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_taken_at_the_agency_can_be_settled_too() {
+        for lang in ["en_US", "id_ID"] {
+            let (t, _, _) = unfinished();
+            let ctx = Ctx::new(Some(t.0.clone()), Some(lang.into()), None);
+            change_states(&t, |i| {
+                [serde_json::json!({"failed": "exists"}), "sent".into()][i].clone()
+            });
+            let mut w = UploadWizard::new(&ctx, "");
+            w.on_key(&ctx, key(KeyCode::Enter));
+            w.on_key(&ctx, key(KeyCode::Char('4')));
+            let list = drawn_history(&w, &ctx);
+            assert!(list.contains("a.mp4"), "{list}");
+            assert!(list.contains(ctx.msgs.get("net.reason.exists")), "{list}");
+            w.on_key(&ctx, key(KeyCode::Enter));
+            let about = drawn_history(&w, &ctx);
+            assert!(about.contains(ctx.msgs.get("upload.record.partial")));
+            assert!(!about.contains(ctx.msgs.get("upload.record.late")));
+            w.on_key(&ctx, key(KeyCode::Char('1')));
+            assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+        }
     }
 
     #[test]

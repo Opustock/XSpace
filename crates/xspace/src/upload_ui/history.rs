@@ -51,7 +51,8 @@ fn summary(upload: &Upload) -> Vec<String> {
         .collect()
 }
 
-fn held(upload: &Upload) -> Vec<(&'static Agency, &Entry)> {
+/// The files the user has to look for at the agency.
+fn unsettled(upload: &Upload) -> Vec<(&'static Agency, &Entry)> {
     upload
         .files()
         .iter()
@@ -59,18 +60,18 @@ fn held(upload: &Upload) -> Vec<(&'static Agency, &Entry)> {
             let agency = agency::find(id).unwrap();
             entries.iter().map(move |e| (agency, e))
         })
-        .filter(|(_, e)| e.status.held())
+        .filter(|(_, e)| e.status.unsettled())
         .collect()
 }
 
-/// A held file's name, and under it its agency, size and why it's held.
+/// The file's name, and under it its agency, size and what is known.
 fn held_lines(ctx: &Ctx, agency: &Agency, file: &Entry, width: usize) -> [String; 2] {
     let m = &ctx.msgs;
     let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-    let why = if file.status == Status::Cleanup {
-        "upload.record.cleanup"
-    } else {
-        "upload.record.unconfirmed"
+    let why = match file.status {
+        Status::Cleanup => "upload.record.cleanup",
+        Status::Unconfirmed => "upload.record.unconfirmed",
+        _ => "net.reason.exists",
     };
     [
         ui::fit_left(&upload::escaped(&name), width),
@@ -183,7 +184,7 @@ impl UploadWizard {
     pub(super) fn actions(&mut self, ctx: &Ctx) {
         let m = &ctx.msgs;
         let forget = Item::new(m.get("upload.record.forget"));
-        let count = held(&self.history[self.selected]).len();
+        let count = unsettled(&self.history[self.selected]).len();
         let check = Item::new(m.fmt("upload.record.check", &[("count", &m.count(count as u64))]));
         self.menu = Menu::new(
             vec![
@@ -205,20 +206,20 @@ impl UploadWizard {
     }
 
     fn check_held(&mut self, at: usize) {
-        let files = held(&self.history[self.selected]);
+        let files = unsettled(&self.history[self.selected]);
         self.menu = Menu::new(files.iter().map(|_| Item::new("")).collect(), false);
         self.menu.selected = at.min(files.len() - 1);
         self.screen = Screen::Held;
     }
 
-    /// Back to the files still held, or to the upload when none are left.
+    /// Back to the files still to check, or to the upload when none are left.
     fn settled(&mut self, ctx: &Ctx, at: usize, updated: Upload) -> Step {
         if updated.finished() {
             *self = Self::new(ctx, "");
             let text = ctx.msgs.get("upload.record.finished");
             return Step::print(vec![out(Tone::Ok, text)]);
         }
-        let left = held(&updated).len();
+        let left = unsettled(&updated).len();
         self.history[self.selected] = updated;
         if left == 0 {
             self.actions(ctx);
@@ -322,7 +323,7 @@ impl UploadWizard {
             Screen::Settle(at) => match self.menu.on_key(key) {
                 Pick::Chose(i @ 0..=1) => {
                     let upload = &self.history[self.selected];
-                    let (agency, file) = held(upload)[at];
+                    let (agency, file) = unsettled(upload)[at];
                     let updated = records().settle(upload, agency.id, &file.path, i == 0)?;
                     return Ok(self.settled(ctx, at, updated));
                 }
@@ -421,8 +422,9 @@ impl UploadWizard {
                 body.push(Line::styled(m.get("upload.record.look").to_owned(), s.warn));
                 body.push(Line::raw(""));
                 let mut focus = None;
-                for (i, (agency, file)) in
-                    held(&self.history[self.selected]).into_iter().enumerate()
+                for (i, (agency, file)) in unsettled(&self.history[self.selected])
+                    .into_iter()
+                    .enumerate()
                 {
                     let (mark, style) = if i == self.menu.selected {
                         focus = Some(body.len() as u16);
@@ -441,15 +443,21 @@ impl UploadWizard {
                 )
             }
             Screen::Settle(at) => {
-                let (agency, file) = held(&self.history[self.selected])[at];
+                let (agency, file) = unsettled(&self.history[self.selected])[at];
                 let [name, about] = held_lines(ctx, agency, file, inner);
                 body.push(Line::raw(name));
                 body.push(Line::styled(about, s.dim));
                 body.push(Line::raw(""));
-                body.push(Line::styled(
-                    m.get("upload.record.twice").to_owned(),
-                    s.warn,
-                ));
+                let mut hints = Vec::new();
+                if file.status.held() {
+                    hints.extend(["upload.record.late", "upload.record.twice"]);
+                }
+                if file.status != Status::Unconfirmed {
+                    hints.push("upload.record.partial");
+                }
+                for hint in hints {
+                    body.push(Line::styled(m.get(hint).to_owned(), s.warn));
+                }
                 body.push(Line::raw(""));
                 body.extend(self.menu.lines(s));
                 (

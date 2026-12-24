@@ -281,6 +281,7 @@ fn only_a_held_file_in_the_current_record_can_be_settled() {
         unreachable!()
     };
     assert!(records.settle(&old, "adobe", &b.path, true).is_err());
+    assert!(!Status::Failed("timeout".into()).unsettled());
     assert!(records.settle(&old, "dreamstime", &a.path, true).is_err());
     let lock = records.lock_upload(old.id).unwrap();
     assert!(records.settle(&old, "adobe", &a.path, true).is_err());
