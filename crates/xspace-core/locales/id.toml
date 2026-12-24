@@ -278,7 +278,7 @@
 "accounts.test.record" = "Catatan kunci server ada di {path}."
 "doctor.accounts" = "Akun: {list}"
 "doctor.accounts_none" = "Belum ada akun agency: tambahkan lewat /accounts."
-"update.brew" = "XSpace {version} sudah tersedia; yang ini {current}. Perbarui dengan: brew upgrade xspace"
+"update.brew" = "XSpace {version} sudah terbit; ini {current}. Update: brew upgrade opustock/tap/xspace"
 "update.script" = "XSpace {version} sudah tersedia; yang ini {current}. Untuk memperbarui, jalankan lagi perintah pasangnya: {url}"
 "doctor.update_off" = "Pembaruan: pengecekan harian dimatikan."
 "doctor.update_unreadable" = "Pembaruan: tidak dicek selama berkas pengaturan tidak bisa dibaca."

@@ -278,7 +278,7 @@
 "accounts.test.record" = "The record of server keys is {path}."
 "doctor.accounts" = "Accounts: {list}"
 "doctor.accounts_none" = "No agency accounts yet: add them with /accounts."
-"update.brew" = "XSpace {version} is out; this is {current}. Update with: brew upgrade xspace"
+"update.brew" = "XSpace {version} is out; this is {current}. Update: brew upgrade opustock/tap/xspace"
 "update.script" = "XSpace {version} is out; this is {current}. To update, run the install command again: {url}"
 "doctor.update_off" = "Updates: the daily check is off."
 "doctor.update_unreadable" = "Updates: not checked while the settings file can't be read."

@@ -154,6 +154,8 @@ fn notice(ctx: &Ctx, latest: Option<&str>) -> Option<OutLine> {
     let latest = latest.filter(|latest| release::newer(latest, VERSION))?;
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
     let key = if brewed(exe.as_deref()) {
+        // With the full name: Homebrew may look for new formulae only once a
+        // day before upgrading a short one.
         "update.brew"
     } else {
         "update.script"
@@ -217,8 +219,12 @@ pub fn doctor(ctx: &Ctx) -> OutLine {
 mod tests {
     use super::*;
     use crate::ui::tests::TempDir;
+    use ratatui::widgets::{Paragraph, Wrap};
     use std::{path::PathBuf, time::Instant};
-    use xspace_core::config::Update;
+    use xspace_core::{
+        config::Update,
+        i18n::{Lang, Messages},
+    };
 
     const HOUR: i64 = 60 * 60 * 1000;
     const NOW: i64 = 100 * DAY_MS;
@@ -431,10 +437,20 @@ mod tests {
         let ctx = ctx(&t);
         let said = notice(&ctx, Some("9.0.0")).unwrap().text;
         assert!(said.ends_with(&format!(": {INSTALL}")), "{said}");
-        assert!(
-            ctx.msgs
-                .get("update.brew")
-                .ends_with(": brew upgrade xspace")
-        );
+    }
+
+    #[test]
+    fn homebrews_command_stays_on_one_line() {
+        for lang in [Lang::En, Lang::Id] {
+            let versions = [("version", "0.2.0"), ("current", "0.1.0")];
+            let line = out(
+                Tone::Warn,
+                Messages::new(lang).fmt("update.brew", &versions),
+            );
+            assert!(line.text.ends_with(": brew upgrade opustock/tap/xspace"));
+            // As the shell prints it, on a terminal of the usual width.
+            let shown = Paragraph::new(line.to_line(false)).wrap(Wrap { trim: false });
+            assert_eq!(shown.line_count(80), 1, "{}", line.text);
+        }
     }
 }

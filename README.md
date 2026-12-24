@@ -74,8 +74,8 @@ info**, then **Run anyway**. The install command doesn't get the warning.
 
 ## Update
 
-Run the install command again, or `brew upgrade xspace` with Homebrew. The shell says when a newer version is out: it
-asks GitHub at most once a day, and `/settings` turns this off.
+Run the install command again, or `brew upgrade opustock/tap/xspace` with Homebrew. The shell says when a newer
+version is out: it asks GitHub at most once a day, and `/settings` turns this off.
 
 ## Uninstall
 
@@ -208,7 +208,7 @@ Simpan akun agency lewat `/accounts`, lalu kirim berkas lewat `/upload`.
 
 Di macOS, setiap versi baru meminta izin sebelum pertama kali membaca password yang tersimpan. Masukkan password
 keychain "login" (biasanya password Mac), lalu pilih **Always Allow**. Untuk update, jalankan perintah pasang lagi,
-atau `brew upgrade xspace`. Rincian lainnya ada di bagian bahasa Inggris di atas.
+atau `brew upgrade opustock/tap/xspace`. Rincian lainnya ada di bagian bahasa Inggris di atas.
 
 ## License
 
