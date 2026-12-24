@@ -125,26 +125,48 @@ pub fn run(
         say(&vec![out(Tone::Fail, m.get("upload.send.thread_error"))]);
         return 1;
     };
-    runtime.block_on(transmit(ctx, ready, plan, say, tokio::signal::ctrl_c))
+    runtime.block_on(async {
+        let interrupts = interrupts().map(|mut on| {
+            async move || {
+                on.recv().await;
+            }
+        });
+        transmit(ctx, ready, plan, say, interrupts).await
+    })
+}
+
+/// One listener for the whole upload. On Windows a Ctrl+C that nobody listens
+/// for ends the process, even while it removes partial files.
+#[cfg(unix)]
+fn interrupts() -> std::io::Result<tokio::signal::unix::Signal> {
+    use tokio::signal::unix::{SignalKind, signal};
+    signal(SignalKind::interrupt())
+}
+
+#[cfg(windows)]
+fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
+    tokio::signal::windows::ctrl_c()
 }
 
 /// The first interrupt lets the files in progress finish, the second cuts them.
-pub(crate) async fn transmit<F: Future<Output = std::io::Result<()>>>(
+/// `interrupts` waits for the next one, and must be listening already: before
+/// the worker can issue any remote writes.
+pub(crate) async fn transmit(
     ctx: &Ctx,
     ready: send::Ready,
     plan: Plan,
     mut say: impl FnMut(&Output),
-    mut interrupted: impl FnMut() -> F,
+    interrupts: std::io::Result<impl AsyncFnMut()>,
 ) -> u8 {
     let m = &ctx.msgs;
-    // ctrl_c installs its handler on the first poll. Do that before the
-    // worker can issue any remote writes, not on the first progress tick.
-    let mut interrupt = std::pin::pin!(interrupted());
+    let Ok(mut interrupted) = interrupts else {
+        say(&vec![out(Tone::Warn, m.get("upload.send.signal_error"))]);
+        return 1;
+    };
     tokio::select! {
         biased;
-        result = &mut interrupt => {
-            let key = if result.is_ok() { "accounts.cli.cancelled" } else { "upload.send.signal_error" };
-            say(&vec![out(Tone::Warn, m.get(key))]);
+        () = interrupted() => {
+            say(&vec![out(Tone::Warn, m.get("accounts.cli.cancelled"))]);
             return 1;
         }
         () = std::future::ready(()) => ()
@@ -158,15 +180,16 @@ pub(crate) async fn transmit<F: Future<Output = std::io::Result<()>>>(
     };
     while !task.batch.done() {
         tokio::select! {
-            _ = &mut interrupt, if task.batch.stop != Some(Stop::Now) => {
-                interrupt.set(interrupted());
-                let (how, key) = if task.batch.stop.is_none() {
-                    (Stop::AfterCurrent, "upload.send.press_again")
-                } else {
-                    (Stop::Now, "upload.send.cleaning")
+            () = interrupted() => {
+                let next = match task.batch.stop {
+                    None => Some((Stop::AfterCurrent, "upload.send.press_again")),
+                    Some(Stop::AfterCurrent) => Some((Stop::Now, "upload.send.cleaning")),
+                    Some(Stop::Now) => None,
                 };
-                task.stop(ctx, how);
-                say(&vec![out(Tone::Warn, m.get(key))]);
+                if let Some((how, key)) = next {
+                    task.stop(ctx, how);
+                    say(&vec![out(Tone::Warn, m.get(key))]);
+                }
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => ()
         }

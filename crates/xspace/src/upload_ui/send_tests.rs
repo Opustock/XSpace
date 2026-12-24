@@ -214,17 +214,18 @@ fn the_interrupt_handler_must_be_ready_before_the_cli_claims_any_files() {
     let t = TempDir::new();
     t.write("batch/one.mp4", b"one");
     let ctx = context(&t, server.port, "en_US");
-    for signal in [Ok(()), Err(std::io::Error::other("no signal handler"))] {
+    for (listening, says) in [(true, "Cancelled"), (false, "Couldn't listen")] {
         let plan = review(&ctx, &t).plan.unwrap();
         let ready = send::prepare(&ctx, &plan).unwrap();
-        let mut signal = Some(signal);
-        let rc = runtime.block_on(upload::transmit(
-            &ctx,
-            ready,
-            plan,
-            |_| (),
-            || std::future::ready(signal.take().unwrap()),
-        ));
+        let interrupts = if listening {
+            Ok(async || ())
+        } else {
+            Err(std::io::Error::other("no signal handler"))
+        };
+        let mut printed = String::new();
+        let say = |o: &Output| printed.push_str(&o[0].text);
+        let rc = runtime.block_on(upload::transmit(&ctx, ready, plan, say, interrupts));
+        assert!(printed.contains(says), "{printed}");
         assert_eq!(rc, 1);
         assert_eq!(server.state().logins, 0);
         assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
@@ -232,7 +233,7 @@ fn the_interrupt_handler_must_be_ready_before_the_cli_claims_any_files() {
 }
 
 #[test]
-fn a_second_cli_interrupt_cuts_the_file_and_waits_for_cleanup() {
+fn a_second_cli_interrupt_cuts_the_file_and_a_third_leaves_the_cleanup_alone() {
     let (runtime, server) = local(SftpBehavior {
         stall_after: Some(1),
         ..Default::default()
@@ -242,13 +243,17 @@ fn a_second_cli_interrupt_cuts_the_file_and_waits_for_cleanup() {
     let ctx = context(&t, server.port, "en_US");
     let plan = review(&ctx, &t).plan.unwrap();
     let ready = send::prepare(&ctx, &plan).unwrap();
+    let mut presses = 0;
     let signal = async || {
+        if presses == 3 {
+            std::future::pending::<()>().await;
+        }
         assert!(
             server
                 .saw(|s| s.files.get("clip.mp4").is_some_and(|f| !f.is_empty()))
                 .await
         );
-        Ok(())
+        presses += 1;
     };
     let mut printed = Vec::new();
     let rc = runtime.block_on(async {
@@ -259,13 +264,14 @@ fn a_second_cli_interrupt_cuts_the_file_and_waits_for_cleanup() {
                 ready,
                 plan,
                 |o| printed.extend(o.iter().map(|l| l.text.clone())),
-                signal,
+                Ok(signal),
             ),
         )
         .await
         .unwrap()
     });
-    assert_eq!(rc, 1);
+    assert_eq!((rc, presses), (1, 3));
+    assert_eq!(printed.iter().filter(|s| s.contains("Stopping")).count(), 1);
     let line = |text| printed.iter().position(|s| s.contains(text)).unwrap();
     assert!(line("Press Ctrl+C again") < line("Stopping and checking"));
     assert!(line("Stopping and checking") < line("Upload stopped"));
@@ -289,26 +295,21 @@ fn one_cli_interrupt_finishes_the_file_in_progress_and_starts_no_other() {
     let plan = review(&ctx, &t).plan.unwrap();
     let ready = send::prepare(&ctx, &plan).unwrap();
     let mut presses = 0;
-    let signal = || {
-        presses += 1;
-        let first = presses == 1;
-        let server = &server;
-        async move {
-            if !first {
-                std::future::pending::<()>().await;
-            }
-            assert!(server.saw(|s| s.files.contains_key("first.mp4")).await);
-            Ok(())
+    let signal = async || {
+        if presses == 1 {
+            std::future::pending::<()>().await;
         }
+        assert!(server.saw(|s| s.files.contains_key("first.mp4")).await);
+        presses += 1;
     };
     let mut printed = Vec::new();
-    let rc = runtime.block_on(upload::transmit(
-        &ctx,
-        ready,
-        plan,
-        |o| printed.extend(o.iter().map(|l| l.text.clone())),
-        signal,
-    ));
+    let say = |o: &Output| printed.extend(o.iter().map(|l| l.text.clone()));
+    let rc = runtime.block_on(async {
+        let sending = upload::transmit(&ctx, ready, plan, say, Ok(signal));
+        tokio::time::timeout(Duration::from_secs(15), sending)
+            .await
+            .unwrap()
+    });
     assert_eq!(rc, 1);
     assert_eq!(
         server.state().requests,
