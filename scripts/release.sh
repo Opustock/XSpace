@@ -94,6 +94,7 @@ check() {
         ;;
     *) die "targets must be linux or all, not '$targets'" ;;
     esac
+    check_server_start
     echo "version=$version"
     echo "matrix={\"include\":[$include]}"
 }
@@ -177,11 +178,17 @@ sha256() {
     if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'
 }
 
+start_server() {
+    python3 -u -m http.server --bind 127.0.0.1 --directory "$1" 0 >> "$scratch/server.log" 2>&1 &
+    pids+=($!)
+}
+
 # Serves <dir> on a free port of 127.0.0.1 until the script ends, at the address it puts in base.
 serve() {
     local port='' i
-    python3 -u -m http.server --bind 127.0.0.1 --directory "$1" 0 > "$scratch/server.log" 2>&1 &
-    pids+=($!)
+    # The first poll can run before the background shell opens its output.
+    : > "$scratch/server.log"
+    start_server "$1"
     for ((i = 0; i < 100; i++)); do
         port=$(sed -n 's/.* port \([0-9][0-9]*\) .*/\1/p' "$scratch/server.log")
         [[ -n $port ]] && break
@@ -190,6 +197,14 @@ serve() {
     [[ -n $port ]] || die "The local web server didn't start."
     base=http://127.0.0.1:$port
 }
+
+# Exercise the first poll before the child runs, regardless of how the host schedules it.
+check_server_start() (
+    start_server() { :; }
+    sleep() { echo 'Serving HTTP on 127.0.0.1 port 12345 ...' >> "$scratch/server.log"; }
+    serve "$scratch"
+    [[ $base == http://127.0.0.1:12345 ]] || die "Didn't pick up the server's port after the first poll."
+)
 
 # Pipes install.sh from the server's <where> folder into <sh>, as the README says, for the home folder <home>. More
 # arguments are variables for its environment, such as SHELL=/bin/zsh, overriding the defaults. What it says goes
