@@ -158,6 +158,13 @@ fn aia(url: &str) -> CustomExtension {
 pub(crate) static TLS12_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
 pub(crate) static TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
+/// Hold a transfer after the first nonempty read, then drain without delay.
+#[derive(Default)]
+pub(crate) struct ReadGate {
+    pub received: Notify,
+    pub resume: Notify,
+}
+
 /// How the test FTPS server behaves.
 #[derive(Clone)]
 pub(crate) struct Behavior {
@@ -177,6 +184,7 @@ pub(crate) struct Behavior {
     /// the file first would.
     pub empty_on_refusal: bool,
     pub size_pause: Option<Duration>,
+    pub read_gate: Option<Arc<ReadGate>>,
     /// Waits this long after each read of a file.
     pub read_pause: Option<Duration>,
     /// Never reads a file.
@@ -229,6 +237,7 @@ impl Default for Behavior {
             store_ok: &[],
             empty_on_refusal: false,
             size_pause: None,
+            read_gate: None,
             read_pause: None,
             stall: false,
             cut_after: None,
@@ -488,6 +497,7 @@ impl Session {
         let mut file = Vec::new();
         let mut buf = vec![0u8; 16 * 1024];
         let cut = self.behavior.cut_after.filter(|_| faulty);
+        let mut gate = self.behavior.read_gate.as_ref();
         let whole = loop {
             let limit = cut.map_or(buf.len(), |end| buf.len().min(end - file.len()));
             if limit == 0 {
@@ -504,6 +514,10 @@ impl Session {
             if self.behavior.hang_up_after.is_some_and(|n| file.len() >= n) {
                 self.keep(name, file, false);
                 return Ok(None);
+            }
+            if let Some(gate) = gate.take() {
+                gate.received.notify_one();
+                gate.resume.notified().await;
             }
             if faulty && let Some(pause) = self.behavior.read_pause {
                 tokio::time::sleep(pause).await;

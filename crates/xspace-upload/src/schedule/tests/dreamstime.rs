@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     metadata::mp4,
     record::{Mode, Plan, Records, Reserved},
-    testing::FtpsServer,
+    testing::{FtpsServer, ReadGate},
 };
 
 const DS: &str = "dreamstime";
@@ -374,22 +374,46 @@ async fn stop_after_the_last_byte_never_deletes_a_shorter_replacement() {
 #[tokio::test]
 async fn an_immediate_stop_removes_only_the_partial_and_keeps_the_recipe() {
     let dir = batch(12 << 20);
+    let gate = Arc::new(ReadGate::default());
     let (ca, server) = ftps_server(Behavior {
-        read_pause: Some(Duration::from_millis(10)),
+        read_gate: Some(gate.clone()),
         ..Behavior::default()
     })
     .await;
-    let run = send(&dir, &ca, &server);
-    until(
-        &run,
-        |e| matches!(e, Event::File { state: State::Progress { bytes, .. }, .. } if *bytes > 0),
-    )
+    let plan = plan(&dir, &[DS]);
+    let size = plan.previews()[0].size(&plan.scan().files, 0);
+    let run = launch(&dir, plan.reserve().unwrap(), &ca, &[(DS, server.port)]);
+    // A pause on every read also delays the abort reply while the server
+    // drains buffered data. Only hold it until we can stop mid-transfer.
+    timeout(Duration::from_secs(10), gate.received.notified())
+        .await
+        .expect("the server never received the first block");
+    until(&run, |event| match event {
+        Event::File {
+            state: State::Progress { bytes, .. },
+            ..
+        } => {
+            assert!(*bytes < size, "the whole video was already sent");
+            *bytes > 0
+        }
+        _ => false,
+    })
     .await;
     run.stop(Stop::AfterCurrent);
     run.stop(Stop::Now);
+    gate.resume.notify_one();
     assert_eq!(results(&finish(&run).await), [(DS, 0, 1, "stopped")]);
-    assert_eq!(server.state().aborted, 1);
-    assert!(server.state().files.is_empty());
+    let state = server.state();
+    assert_eq!(state.aborted, 1);
+    assert!(state.files.is_empty());
+    assert_eq!(
+        state
+            .commands
+            .iter()
+            .filter(|c| c.starts_with("DELE "))
+            .collect::<Vec<_>>(),
+        ["DELE /video/a.mp4"]
+    );
     let upload = Records::new(&dir.0).unfinished().unwrap().remove(0);
     assert_eq!(upload.files()[DS][0].status, Status::Pending);
     assert!(upload.dreamstime_csv().is_some());
