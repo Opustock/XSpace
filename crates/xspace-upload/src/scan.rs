@@ -9,6 +9,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
@@ -48,7 +49,26 @@ pub struct File {
 pub struct Identity {
     volume: u64,
     number: u64,
-    pub(crate) modified: Option<std::time::SystemTime>,
+    pub(crate) modified: Option<Modified>,
+}
+
+// Serde can't store a SystemTime before 1970. Keep the usual shape for
+// newer files and preserve the full difference for older ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Modified {
+    SinceEpoch(SystemTime),
+    Earlier { before_epoch: Duration },
+}
+
+fn modified(meta: &fs::Metadata) -> Option<Modified> {
+    let time = meta.modified().ok()?;
+    Some(match time.duration_since(UNIX_EPOCH) {
+        Ok(_) => Modified::SinceEpoch(time),
+        Err(delta) => Modified::Earlier {
+            before_epoch: delta.duration(),
+        },
+    })
 }
 
 #[cfg(unix)]
@@ -57,7 +77,7 @@ pub(crate) fn identity(meta: &fs::Metadata) -> Identity {
     Identity {
         volume: meta.dev(),
         number: meta.ino(),
-        modified: meta.modified().ok(),
+        modified: modified(meta),
     }
 }
 
@@ -78,7 +98,7 @@ pub(crate) fn identity(
     Some(Identity {
         volume: u64::from(info.dwVolumeSerialNumber),
         number: u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
-        modified: meta.modified().ok(),
+        modified: modified(meta),
     })
 }
 

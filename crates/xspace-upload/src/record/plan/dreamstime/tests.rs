@@ -382,6 +382,48 @@ fn resume_pins_the_recipe_but_an_identical_csv_may_move() {
 }
 
 #[test]
+fn video_times_before_1970_survive_reservation_and_resume() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let (dir, records, csv) = videos();
+    let path = dir.0.join("batch/a.mp4");
+    let set = |time| {
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), time);
+    };
+    let second = Duration::from_secs(1);
+    set(UNIX_EPOCH - second);
+    let plan = checked(&dir, BOTH, &csv);
+    drop(plan.reserve().unwrap());
+    let upload = records.unfinished().unwrap().remove(0);
+    let mut same = records.resume(&upload, Mode::Remaining).unwrap();
+    check(&mut same, None).unwrap();
+    set(UNIX_EPOCH + second);
+    let mut changed = records.resume(&upload, Mode::Remaining).unwrap();
+    assert_eq!(
+        check(&mut changed, None),
+        Err(&MetadataError::SourceChanged { index: 0 })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_csv_path_that_cannot_be_recorded_fails_at_review() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, records, _) = videos();
+    let path = dir.0.join(std::ffi::OsStr::from_bytes(b"input-\xff.csv"));
+    assert!(serde_json::to_vec(&path).is_err());
+    let mut plan = review(&dir, BOTH, Mode::Remaining);
+    assert_eq!(check(&mut plan, Some(&path)), Err(&MetadataError::CsvPath));
+    assert!(plan.reserve().is_err());
+    assert!(!records.dir.exists());
+}
+
+#[test]
 fn a_replacement_can_match_the_time_size_and_prefix_but_not_the_media() {
     let (dir, records, csv) = videos();
     drop(checked(&dir, BOTH, &csv).reserve().unwrap());

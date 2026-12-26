@@ -64,6 +64,7 @@ fn explain(m: &Messages, plan: &Plan, error: &MetadataError) -> String {
     let key = match error {
         MetadataError::Cancelled => "accounts.cli.cancelled",
         MetadataError::ReadCsv(_) => "upload.csv.read",
+        MetadataError::CsvPath => "upload.csv.path",
         MetadataError::CsvInBatch { index } => {
             return m.fmt("upload.csv.in_batch", &[("file", &file(*index))]);
         }

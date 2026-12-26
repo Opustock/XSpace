@@ -158,8 +158,8 @@ coast.mp4,Rocky coast,Waves break on the shore,"waves, rocky coast, sea"
 
 - Match the full name, including case and `.mp4`. Don't include a folder. Header names ignore case. Extra columns
   are ignored and unused rows are counted. Separate keywords with commas or semicolons.
-- Choose a regular file, not a link. The limits are 8 MiB, 10,000 data rows, 64 columns, 16 KiB per field and
-  256 keywords per row.
+- Choose a regular file, not a link. Its path must also be valid UTF-8 so XSpace can save it for later.
+  The limits are 8 MiB, 10,000 data rows, 64 columns, 16 KiB per field and 256 keywords per row.
 - This option supports a limited set of single-track AVC MP4s with the movie header before the media and no audio.
   It won't replace existing titles, descriptions, keywords or XMP. A missing match, duplicate name, unsupported
   video or invalid CSV stops the whole batch, even with `--yes`. Check with `--dry-run` before sending.

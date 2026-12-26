@@ -110,6 +110,7 @@
 "upload.csv.unused.other" = "{n} unused rows"
 "upload.csv.problem" = "Dreamstime metadata: {reason}"
 "upload.csv.read" = "Couldn't read the CSV. Choose a regular file, not a link."
+"upload.csv.path" = "Choose a CSV whose path is valid UTF-8 so the upload can be resumed."
 "upload.csv.in_batch" = "The CSV is also selected for upload: {file}"
 "upload.csv.changed" = "The CSV changed or is missing. Check it again before sending."
 "upload.csv.different" = "Choose a CSV with the same contents as the original."

@@ -110,6 +110,7 @@
 "upload.csv.unused.other" = "{n} baris tidak terpakai"
 "upload.csv.problem" = "Metadata Dreamstime: {reason}"
 "upload.csv.read" = "CSV tidak bisa dibaca. Pilih berkas biasa, bukan tautan."
+"upload.csv.path" = "Pilih CSV dengan jalur UTF-8 yang sah agar upload bisa dilanjutkan."
 "upload.csv.in_batch" = "CSV juga dipilih untuk dikirim: {file}"
 "upload.csv.changed" = "CSV berubah atau hilang. Periksa ulang sebelum mengirim."
 "upload.csv.different" = "Pilih CSV yang isinya sama dengan CSV semula."

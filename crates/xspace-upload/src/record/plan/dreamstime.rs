@@ -27,6 +27,7 @@ const WRITER: u32 = 1;
 pub enum MetadataError {
     Cancelled,
     ReadCsv(io::ErrorKind),
+    CsvPath,
     Csv(CsvError),
     CsvInBatch { index: usize },
     CsvChanged,
@@ -257,6 +258,10 @@ impl Plan {
             });
         }
         let path = std::path::absolute(path).map_err(|e| MetadataError::ReadCsv(e.kind()))?;
+        // The path must round-trip through the upload record, not just open.
+        if path.to_str().is_none() {
+            return Err(MetadataError::CsvPath);
+        }
         let (bytes, id) = csv_bytes(&path)?;
         if let Some(&index) = self
             .previews
