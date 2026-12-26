@@ -17,5 +17,16 @@ publish.workspace = true
 fast_image_resize = "6.2.0"
 jpeg-encoder = "0.7.1"
 moxcms = { version = "0.9.3", default-features = false }
+sha2 = "0.11.3"
+unicode-normalization = "0.1"
 zune-core = "0.5.5"
 zune-jpeg = "0.5.19"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

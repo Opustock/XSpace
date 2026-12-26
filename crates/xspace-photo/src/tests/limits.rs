@@ -113,6 +113,23 @@ fn include_the_first_scan_in_the_scan_budget() {
 }
 
 #[test]
+fn a_single_pixel_above_either_limit_changes_the_decision() {
+    let mut jpeg = sample(false, &[]);
+    let sof = jpeg.windows(2).position(|s| s == [0xff, 0xc0]).unwrap();
+    for (w, h) in [(3561u16, 14041u16), (6323, 11387)] {
+        jpeg[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+        jpeg[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+        let result = preview(&jpeg, Max50Mp);
+        if u64::from(w) * u64::from(h) == 50_000_001 {
+            assert!(result.unwrap().output.area() <= 50_000_000);
+        } else {
+            assert_eq!(u64::from(w) * u64::from(h), 72_000_001);
+            assert_eq!(result, Err(Error::TooLarge));
+        }
+    }
+}
+
+#[test]
 fn the_longest_side_is_allowed_even_if_only_one_pixel_wide() {
     let mut jpeg = sample(false, &[]);
     let sof = jpeg.windows(2).position(|s| s == [0xff, 0xc0]).unwrap();

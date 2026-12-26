@@ -8,6 +8,9 @@ mod color;
 mod exif;
 mod header;
 mod pixels;
+mod plan;
+
+pub use plan::{Counts, Entry, Plan, PlanError, Problem, Status};
 
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
