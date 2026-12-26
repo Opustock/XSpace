@@ -11,7 +11,7 @@ use xspace_photo::{
     Dimensions, Entry, Error, Outcome, Plan, PlanError, Problem, Report, Size, Status, Stop,
 };
 
-use crate::output::{OutLine, Output, Tone, out};
+use crate::output::{OutLine, Output, Tone, escaped, out};
 
 pub fn plan_error(m: &Messages, error: PlanError) -> &str {
     m.get(match error {
@@ -47,20 +47,6 @@ fn problem(m: &Messages, reason: Problem) -> &str {
             Error::Encode => "photo.encode",
         },
     })
-}
-
-// Invalid names also appear in the review. Never let them move the cursor
-// or reverse the displayed order of a path and its extension.
-fn escaped(text: &str) -> String {
-    let mut result = String::new();
-    for ch in text.chars() {
-        if ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-            result.extend(ch.escape_default());
-        } else {
-            result.push(ch);
-        }
-    }
-    result
 }
 
 pub fn path(path: &Path) -> String {

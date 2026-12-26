@@ -38,10 +38,8 @@ impl Dialog {
         // dialog waits on is stopped first, as Esc stops it, so it's told. An
         // upload, a record operation or a photo writer must finish first.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            if let Dialog::Photo(wizard) = self
-                && wizard.writing()
-            {
-                return wizard.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            if let Dialog::Photo(wizard) = self {
+                return wizard.dismiss(ctx);
             }
             if let Dialog::Upload(wizard) = self
                 && wizard.keeps_open()

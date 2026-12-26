@@ -306,6 +306,71 @@ fn ctrl_c_and_esc_wait_for_the_active_writer_and_enter_does_not_interrupt_it() {
 }
 
 #[test]
+fn ctrl_c_preserves_the_results_in_scrollback() {
+    let mut c = ctx("en_US");
+    let (_tmp, dir) = batch();
+    let mut wizard = review(&c, &dir);
+    press(&mut wizard, &c, KeyCode::Char('1'));
+    press(&mut wizard, &c, KeyCode::Char('2'));
+    settle(&mut wizard, &c);
+    let mut dialog = Dialog::Photo(Box::new(wizard));
+    let step = dialog.on_key(
+        &mut c,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+    );
+    assert!(step.close);
+    assert!(step.print.iter().any(|line| line.text.contains("Saved: 2")));
+    assert!(step.print.iter().any(|line| line.text.ends_with("Edited")));
+}
+
+#[cfg(unix)]
+#[test]
+fn reopening_quoted_paths_preserves_both_directories() {
+    let c = ctx("en_US");
+    let (_tmp, dir) = batch();
+    let source = dir.with_file_name("shots\"draft\"");
+    fs::rename(&dir, &source).unwrap();
+    fs::create_dir(dir.with_file_name("shotsdraft")).unwrap();
+    let output = source.with_file_name("results\"draft\"");
+    let mut w = PhotoWizard::new(&c, &format!("'{}'", source.display()));
+    press(&mut w, &c, KeyCode::Enter);
+    assert_eq!(w.source, source);
+    press(&mut w, &c, KeyCode::Esc);
+    press(&mut w, &c, KeyCode::Enter);
+    assert_eq!(w.source, source);
+    press(&mut w, &c, KeyCode::Enter);
+    settle(&mut w, &c);
+    press(&mut w, &c, KeyCode::Char('4'));
+    w.on_paste(&c, &format!("'{}'", output.display()));
+    press(&mut w, &c, KeyCode::Enter);
+    settle(&mut w, &c);
+    assert_eq!(w.plan().output(), output);
+    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Enter);
+    settle(&mut w, &c);
+    assert_eq!(w.plan().output(), output);
+    assert!(!output.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn tab_completes_literal_characters_but_an_edit_replaces_the_choice() {
+    let c = ctx("en_US");
+    let (_tmp, dir) = batch();
+    let path = dir.with_file_name("quotes\"here\"");
+    fs::create_dir(&path).unwrap();
+    let mut w = PhotoWizard::new(&c, dir.with_file_name("quo").to_str().unwrap());
+    press(&mut w, &c, KeyCode::Tab);
+    press(&mut w, &c, KeyCode::Enter);
+    assert_eq!(w.source, path);
+    press(&mut w, &c, KeyCode::Esc);
+    w.on_key(&c, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    w.on_paste(&c, dir.to_str().unwrap());
+    press(&mut w, &c, KeyCode::Enter);
+    assert_eq!(w.source, dir);
+}
+
+#[test]
 fn confirmation_can_print_both_full_paths_without_writing() {
     let c = ctx("id_ID");
     let (_tmp, dir) = batch();

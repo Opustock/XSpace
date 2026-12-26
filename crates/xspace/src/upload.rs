@@ -7,6 +7,8 @@
 pub mod metadata;
 pub mod send;
 
+pub use crate::output::escaped;
+
 use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -477,18 +479,6 @@ fn shown_name(file: &File, base: &Path) -> String {
         rel.to_string_lossy().into_owned()
     };
     escaped(&text)
-}
-
-pub fn escaped(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

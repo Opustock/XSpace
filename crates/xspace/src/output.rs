@@ -38,6 +38,25 @@ pub struct OutLine {
 
 pub type Output = Vec<OutLine>;
 
+/// Keep control characters and Unicode direction marks out of the terminal.
+/// Only escape the displayed text, never the path passed to the filesystem.
+pub fn escaped(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for ch in text.chars() {
+        // On Unix a backslash can be part of a name, so distinguish a
+        // literal escape sequence from the character it represents.
+        if ch.is_control()
+            || (cfg!(unix) && ch == '\\')
+            || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            result.extend(ch.escape_default());
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
 pub fn out(tone: Tone, text: impl Into<String>) -> OutLine {
     OutLine {
         tone,

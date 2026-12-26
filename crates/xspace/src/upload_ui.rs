@@ -168,7 +168,7 @@ impl UploadWizard {
         let mut missing = Vec::new();
         for path in candidates {
             if !path.exists() {
-                missing.push(paths::display(&path));
+                missing.push(upload::escaped(&paths::display(&path)));
                 continue;
             }
             let path = std::path::absolute(&path).unwrap_or(path);
@@ -357,7 +357,7 @@ impl UploadWizard {
         let rows = self
             .sources
             .iter()
-            .map(|s| paths::display(&s.path))
+            .map(|s| upload::escaped(&paths::display(&s.path)))
             .collect();
         let cols = self
             .columns
@@ -484,7 +484,10 @@ impl UploadWizard {
                                 ],
                             );
                             let room = inner.saturating_sub(ui::width(&detail) + 4);
-                            let path = ui::fit_left(&paths::display(&self.sources[i].path), room);
+                            let path = ui::fit_left(
+                                &upload::escaped(&paths::display(&self.sources[i].path)),
+                                room,
+                            );
                             let line = ui::spread(&format!("{mark}{path}"), &detail, inner);
                             body.push(Line::styled(line, style));
                         }

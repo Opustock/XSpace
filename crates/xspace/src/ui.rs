@@ -9,7 +9,7 @@
 
 use std::{
     fs,
-    path::{MAIN_SEPARATOR, PathBuf, is_separator},
+    path::{MAIN_SEPARATOR, Path, PathBuf, is_separator},
 };
 
 use ratatui::{
@@ -22,7 +22,7 @@ use ratatui::{
 };
 use xspace_core::paths;
 
-use crate::output::{ACCENT, Output};
+use crate::output::{ACCENT, Output, escaped};
 
 #[derive(Clone, Copy)]
 pub struct Styles {
@@ -194,6 +194,14 @@ impl Input {
             _ => return false,
         }
         true
+    }
+
+    /// Escape before fitting so the cursor accounts for the visible escapes.
+    pub fn displayed(&self) -> Self {
+        Self {
+            text: escaped(self.text()),
+            cursor: escaped(self.before_cursor()).chars().count(),
+        }
     }
 
     /// The part that fits in `room` columns with the cursor in view, and the
@@ -747,6 +755,7 @@ pub enum FieldKey {
 /// listed under it: ↑↓ picks one, Tab completes it.
 pub struct PathField {
     pub input: Input,
+    literal: Option<PathBuf>,
     suggestions: Vec<String>,
     highlight: Option<usize>,
 }
@@ -755,12 +764,25 @@ impl PathField {
     pub fn new(text: &str) -> PathField {
         let mut field = PathField {
             input: Input::default(),
+            literal: None,
             suggestions: Vec::new(),
             highlight: None,
         };
         field.input.set(text);
         field.refresh();
         field
+    }
+
+    pub fn from_path(path: &Path) -> Self {
+        let mut field = Self::new(&paths::display(path));
+        field.literal = Some(path.to_owned());
+        field
+    }
+
+    /// A completed or previously accepted name is already a filesystem path,
+    /// not pasted shell syntax. Quotes and backslashes are part of the name.
+    pub fn literal(&self) -> Option<PathBuf> {
+        self.literal.clone()
     }
 
     fn refresh(&mut self) {
@@ -776,6 +798,7 @@ impl PathField {
             KeyCode::Tab if n > 0 => {
                 let chosen = self.suggestions[self.highlight.unwrap_or(0)].clone();
                 self.input.set(&chosen);
+                self.literal = Some(paths::expand_home(&chosen));
                 self.refresh();
             }
             KeyCode::Up if n > 0 => {
@@ -788,7 +811,11 @@ impl PathField {
                 self.highlight = Some(self.highlight.map_or(0, |i| (i + 1) % n))
             }
             _ => {
+                let len = self.input.len();
                 if self.input.edit(key) {
+                    if self.input.len() != len {
+                        self.literal = None;
+                    }
                     self.refresh();
                 }
             }
@@ -797,6 +824,10 @@ impl PathField {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.literal = None;
         for c in text.chars() {
             self.input
                 .insert(if c == '\n' || c == '\r' { ' ' } else { c });
@@ -809,7 +840,8 @@ impl PathField {
     pub fn lines(&self, s: &Styles, cols: usize, label: &str) -> (Vec<Line<'static>>, u16) {
         let lead = format!("  {label} › ");
         let room = cols.saturating_sub(width(&lead) + 1);
-        let (shown, cursor) = self.input.visible(room);
+        let input = self.input.displayed();
+        let (shown, cursor) = input.visible(room);
         let mut lines = vec![Line::from(vec![
             Span::styled(lead.clone(), s.accent),
             Span::raw(shown.to_string()),
@@ -820,7 +852,7 @@ impl PathField {
                 continue;
             };
             let here = self.highlight == Some(i);
-            let text = fit_left(suggestion, cols.saturating_sub(6));
+            let text = fit_left(&escaped(suggestion), cols.saturating_sub(6));
             let style = if here { s.selected() } else { s.dim };
             lines.push(Line::styled(
                 format!("    {}{text}", if here { "› " } else { "  " }),
@@ -858,9 +890,7 @@ pub fn suggest(typed: &str, limit: usize) -> Vec<String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            if name.chars().any(char::is_control)
-                || (name.starts_with('.') && !prefix.starts_with('.'))
-            {
+            if name.starts_with('.') && !prefix.starts_with('.') {
                 return None;
             }
             if !name.to_lowercase().starts_with(&lower) {
@@ -1236,6 +1266,28 @@ pub(crate) mod tests {
         );
         assert_eq!(f.on_key(key(KeyCode::Esc)), FieldKey::Cancel);
         assert!(suggest("", 4).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn suggestions_escape_controls_without_losing_the_actual_path() {
+        let t = TempDir::new();
+        let path = t.write("clip\t\u{200f}one.jpg", b"1");
+        let mut field = PathField::new(t.0.join("cli").to_str().unwrap());
+        let styles = Styles::new(false);
+        for complete in [false, true] {
+            if complete {
+                field.on_key(key(KeyCode::Tab));
+            }
+            let (lines, _) = field.lines(&styles, 72, "File");
+            let text = text_of(&lines);
+            assert!(text.contains(r"clip\t\u{200f}one.jpg"), "{text}");
+            assert!(!text.contains(['\t', '\u{200f}']));
+        }
+        assert_eq!(
+            field.on_key(key(KeyCode::Enter)),
+            FieldKey::Submit(path.display().to_string())
+        );
     }
 
     #[test]

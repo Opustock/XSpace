@@ -338,10 +338,21 @@ fn summary_counts_metadata_failures_and_warns_about_large_results() {
     assert!(detail.text.contains("temporary file"));
 }
 
+#[cfg(unix)]
+#[test]
+fn escape_sequences_and_literal_file_names_stay_distinguishable() {
+    use std::path::Path;
+    for (raw, literal) in [("out\tdir", r"out\tdir"), ("a\u{200f}b", r"a\u{200f}b")] {
+        assert_ne!(text::path(Path::new(raw)), text::path(Path::new(literal)));
+    }
+}
+
 #[test]
 fn untrusted_names_cannot_inject_terminal_commands_or_line_breaks() {
-    let value = text::path(std::path::Path::new("a\u{1b}[31m\n\u{202e}jpg"));
+    let value = text::path(std::path::Path::new(
+        "a\u{1b}[31m\n\u{061c}\u{200e}\u{200f}\u{202e}jpg",
+    ));
     assert!(!value.chars().any(char::is_control));
-    assert!(!value.contains('\u{202e}'));
+    assert!(!value.contains(['\u{061c}', '\u{200e}', '\u{200f}', '\u{202e}']));
     assert!(value.contains("jpg"));
 }

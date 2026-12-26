@@ -220,7 +220,8 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
         .border_style(s.accent);
     let inner = block.inner(input_area);
     let room = (inner.width as usize).saturating_sub(ui::width(PROMPT));
-    let (shown, cursor) = state.input.visible(room);
+    let input = state.input.displayed();
+    let (shown, cursor) = input.visible(room);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(PROMPT, s.accent),
@@ -339,7 +340,7 @@ fn echo(line: &str, color: bool) -> Line<'static> {
     let s = Styles::new(color);
     Line::from(vec![
         Span::styled(PROMPT, s.accent),
-        Span::styled(line.to_string(), s.dim),
+        Span::styled(output::escaped(line), s.dim),
     ])
 }
 

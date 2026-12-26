@@ -112,11 +112,36 @@ impl PhotoWizard {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.screen, Screen::Reading(_) | Screen::Writing(_))
+        self.writing() || matches!(self.screen, Screen::Reading(_))
     }
 
     pub fn writing(&self) -> bool {
         matches!(self.screen, Screen::Writing(_))
+    }
+
+    pub fn dismiss(&self, ctx: &Ctx) -> Step {
+        match &self.screen {
+            Screen::Writing(run) => {
+                run.job.request_stop();
+                return Step::stay();
+            }
+            Screen::Reading(job) => job.stop.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        let Some(report) = &self.report else {
+            return Step::close();
+        };
+        let m = &ctx.msgs;
+        let mut print = text::summary(m, self.plan(), report);
+        print.push(out(
+            Tone::Plain,
+            format!(
+                "{}: {}",
+                m.get("photo.output"),
+                text::path(self.plan().output())
+            ),
+        ));
+        Step { print, close: true }
     }
 
     fn plan(&self) -> &Plan {
@@ -125,16 +150,15 @@ impl PhotoWizard {
 
     fn source_field(&mut self) {
         self.plan = None;
-        self.screen = Screen::Source(PathField::new(&paths::display(&self.source)));
+        self.screen = Screen::Source(PathField::from_path(&self.source));
     }
 
     fn output_field(&mut self) {
-        let value = self
+        let field = self
             .output
             .as_deref()
-            .map(paths::display)
-            .unwrap_or_default();
-        self.screen = Screen::Output(PathField::new(&value));
+            .map_or_else(|| PathField::new(""), PathField::from_path);
+        self.screen = Screen::Output(field);
     }
 
     fn sizes(&mut self, m: &Messages) {
@@ -296,7 +320,7 @@ impl PhotoWizard {
             Screen::Source(field) => match field.on_key(key) {
                 FieldKey::Cancel => return Step::close(),
                 FieldKey::Submit(value) => {
-                    if let Some(source) = single_path(&value, false) {
+                    if let Some(source) = field.literal().or_else(|| single_path(&value, false)) {
                         if self.source != source {
                             self.output = None;
                         }
@@ -314,7 +338,8 @@ impl PhotoWizard {
                 FieldKey::Submit(value) => {
                     if value.trim().is_empty() {
                         self.output = None;
-                    } else if let Some(path) = single_path(&value, true) {
+                    } else if let Some(path) = field.literal().or_else(|| single_path(&value, true))
+                    {
                         self.output = Some(path);
                     } else {
                         self.notice = Some(m.get("photo.single").to_owned());
@@ -400,18 +425,7 @@ impl PhotoWizard {
             }
             Screen::Summary(menu) => match menu.on_key(key) {
                 Pick::Chose(0) => self.screen = Screen::Details(0),
-                Pick::Back | Pick::Chose(1) => {
-                    let mut print = text::summary(m, self.plan(), self.report.as_ref().unwrap());
-                    print.push(out(
-                        Tone::Plain,
-                        format!(
-                            "{}: {}",
-                            m.get("photo.output"),
-                            text::path(self.plan().output())
-                        ),
-                    ));
-                    return Step { print, close: true };
-                }
+                Pick::Back | Pick::Chose(1) => return self.dismiss(ctx),
                 _ => {}
             },
         }
