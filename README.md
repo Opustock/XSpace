@@ -2,8 +2,8 @@
 
 A terminal workspace for microstock contributors. Type `/` and pick a tool.
 
-Its first tool sends batches of photos and videos to microstock agencies over FTPS and SFTP. Tools for preparing files
-come later. XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.
+Prepare sRGB JPEG copies, or send batches of photos and videos to microstock agencies over FTPS and SFTP.
+XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.
 
 Bahasa Indonesia: [lihat di bawah](#bahasa-indonesia).
 
@@ -89,6 +89,43 @@ version is out: it asks GitHub at most once a day, and `/settings` turns this of
      variables.
 3. Delete the settings folder, with your settings, logs and upload records (see
    [Settings and records](#settings-and-records)).
+
+## Preparing photos
+
+Run `/photo` and type, paste or drag in one JPEG or a folder. Subfolders stay out. Choose **Original dimensions**
+or **Up to 50 MP**, then check the file counts and the output folder. **See the details** shows the dimensions
+and any problems per file. Choose **Process**, check the output path and confirm to create copies. **Print full paths**
+shows the complete paths when the terminal is narrow. No account or upload is involved.
+
+```sh
+xspace photo batch --dry-run
+xspace photo batch --max-mp 50 --output ready --dry-run
+xspace photo batch --max-mp 50 --output ready --yes
+```
+
+- Both choices re-encode each ready photo at JPEG quality 97, 4:4:4. The default keeps the pixel count.
+  `--max-mp 50` reduces only images over 50 million pixels, without cropping or enlarging. It limits pixels,
+  not file size. Copies over 45 MB are marked, not compressed again.
+- XSpace applies EXIF orientation and converts supported RGB profiles such as Display P3 to sRGB. If there's
+  no color information it assumes sRGB and says so. **Copies contain the new sRGB profile, not the original
+  metadata** (including GPS, titles, keywords, copyright tags and C2PA credentials). Originals are unchanged.
+- Use single-image, 8-bit RGB or YCbCr `.jpg` or `.jpeg` files. Grayscale, CMYK, conflicting color information
+  and unsupported profiles are rejected. Limits: 72 MP, 16,384 pixels per side, 128 MiB per file, 8 MiB of
+  headers, 1 MiB for the ICC profile and 64 scans. A header check can't detect every damaged JPEG.
+- By default the output folder is `Edited/` or `Edited-50MP/` inside the selected folder or next to a single
+  file. `--output` selects another folder. Use a different folder from the source, without links in either path.
+  Keep the originals and the output drive in place until the run finishes.
+- Use a private destination. On macOS and Linux, the output folder (or the nearest existing parent when creating it)
+  must be yours and not writable by group or others. On macOS, extended ACLs granting access can also prevent
+  saving. Choose a private folder instead. If a volume can't publish without overwriting, XSpace stops.
+- Names and extensions stay the same. **Existing files are skipped without checking their contents.** To stop,
+  press Esc in the shell or Ctrl+C and wait for the current photo to finish. Run again to make missing copies.
+  Choose a new folder to start over. To upload the copies later, select just the output folder in `/upload`.
+
+`--dry-run` never creates photos or output folders, even with `--yes`. Wait for the question before typing
+`yes` (`ya` in Indonesian). Without a terminal, writing requires `--yes`. It processes only the ready photos. Exit codes: 0 for a valid preview or success (including existing
+copies), 1 for rejected or failed photos, cancellation or an interrupted run, and 2 for invalid input, no JPEGs
+or missing confirmation without a terminal.
 
 ## Uploading
 
@@ -230,8 +267,8 @@ cargo build --release
 
 ## Bahasa Indonesia
 
-XSpace adalah ruang kerja di terminal untuk kontributor microstock: ketik `/` lalu pilih tool. Tool pertamanya
-mengirim foto dan video ke agency microstock lewat FTPS dan SFTP.
+XSpace adalah ruang kerja di terminal untuk kontributor microstock: ketik `/` lalu pilih tool. Gunakan `/photo`
+untuk menyiapkan salinan JPEG sRGB atau `/upload` untuk mengirim foto dan video lewat FTPS dan SFTP.
 
 Pasang di macOS dan Linux:
 
@@ -246,7 +283,12 @@ irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | ie
 ```
 
 Lalu buka terminal baru dan jalankan `xspace`. Bahasanya mengikuti sistemmu, dan bisa diganti lewat `/settings`.
-Simpan akun agency lewat `/accounts`, lalu kirim berkas lewat `/upload`.
+Dengan `/photo`, pilih satu JPEG atau folder tanpa subfolder. Pilih **Ukuran asli** atau **Maksimal 50 MP**,
+periksa rincian, lalu konfirmasikan prosesnya. Salinan di `Edited/` atau `Edited-50MP/` hanya membawa profil
+sRGB, bukan metadata asli. Foto asli tetap dan hasil lama tidak ditimpa. Coba `xspace photo batch --dry-run`
+untuk melihat pratinjau tanpa membuat salinan. Lihat [batas dan izin folder](#preparing-photos).
+
+Untuk mengirim hasilnya, simpan akun agency lewat `/accounts`, lalu pilih folder hasil saja di `/upload`.
 
 Di macOS, setiap versi baru meminta izin sebelum pertama kali membaca password yang tersimpan. Masukkan password
 keychain "login" (biasanya password Mac), lalu pilih **Always Allow**. Untuk update, jalankan perintah pasang lagi,

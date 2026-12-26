@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+- `/photo` and `xspace photo` prepare sRGB JPEG copies with an optional 50 MP limit, leaving originals and existing files alone.
+
 ## [0.2.0] - 2026-12-26
 
 - `/upload` and `xspace upload --dreamstime-csv` can add metadata from a CSV to MP4s sent to Dreamstime without changing the originals.
