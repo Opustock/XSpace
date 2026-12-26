@@ -25,3 +25,6 @@ private = { ignore = true }
 # License files sit at a crate's root. Scanning every file takes eight times as long and only adds the headers of
 # ring's source files, which its root files already cover.
 max-depth = 1
+
+[jpeg-encoder]
+accepted = ["IJG"]

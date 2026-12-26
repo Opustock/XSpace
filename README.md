@@ -257,3 +257,5 @@ atau `brew upgrade opustock/tap/xspace`. Rincian lainnya ada di bagian bahasa In
 Copyright © 2026 Debi Kurnia. XSpace is free software under the [GNU GPL v3.0](LICENSE), with the
 additional terms in [NOTICE.md](NOTICE.md). The XSpace name and logo are covered separately in
 [TRADEMARKS.md](TRADEMARKS.md).
+
+This software is based in part on the work of the Independent JPEG Group.

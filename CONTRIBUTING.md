@@ -19,9 +19,9 @@ make test               # tests for the whole workspace, or: scripts/cargo.sh te
 make run                # build and start xspace
 ```
 
-- The workspace has three crates: `xspace` (the program and its shell), `xspace-core` (config, paths, logs,
-  messages and the credential store) and `xspace-upload` (the agencies' rules, the FTPS and SFTP clients and the
-  upload scheduler).
+- The workspace has four crates: `xspace` (the program and its shell), `xspace-core` (config, paths, logs,
+  messages and the credential store), `xspace-photo` (JPEG processing) and `xspace-upload` (the agencies' rules,
+  the FTPS and SFTP clients and the upload scheduler).
 - Code is formatted with `cargo fmt` and checked with `cargo clippy`. CI runs both, and the tests, on
   every push.
 - Every message the user sees lives in `crates/xspace-core/locales/en.toml` and `id.toml`. A test fails
