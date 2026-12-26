@@ -22,7 +22,7 @@ use std::{io::IsTerminal, panic::PanicHookInfo, path::PathBuf, process::ExitCode
 
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use xspace_core::{VERSION, config::LanguageSetting, log, paths};
+use xspace_core::{VERSION, config::LanguageSetting, i18n, log, paths};
 
 use crate::context::Ctx;
 
@@ -64,6 +64,8 @@ enum Command {
         /// Agencies, separated by commas: adobe, dreamstime, shutterstock, vecteezy
         #[arg(long, required = true, value_delimiter = ',', value_name = "AGENCY")]
         to: Vec<String>,
+        #[arg(long, value_name = "CSV", help = i18n::catalog(i18n::Lang::En)["upload.csv.help"].clone())]
+        dreamstime_csv: Option<PathBuf>,
         /// Include the files in subfolders
         #[arg(long)]
         subfolders: bool,
@@ -169,6 +171,7 @@ fn main() -> ExitCode {
         Some(Command::Upload {
             sources,
             to,
+            dreamstime_csv,
             subfolders,
             all,
             dry_run,
@@ -177,6 +180,7 @@ fn main() -> ExitCode {
             let request = upload::Request {
                 sources,
                 to,
+                dreamstime_csv,
                 subfolders,
                 all,
                 dry_run,

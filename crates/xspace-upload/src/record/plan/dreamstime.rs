@@ -152,6 +152,18 @@ impl Plan {
             .map(|csv| csv.as_ref().map(|c| (c.profile.path.as_path(), c.unused)))
     }
 
+    /// A read-only check for the confirmation screen, before opening any
+    /// passwords. Keep the review available while the check runs off-thread.
+    pub fn csv_recheck(&self) -> Option<impl FnOnce() -> bool + use<>> {
+        let profile = self.csv.as_ref().ok()?.as_ref()?.profile.clone();
+        Some(move || {
+            csv_bytes(&profile.path).is_ok_and(|(bytes, _)| {
+                let sha256: [u8; 32] = Sha256::digest(&bytes).into();
+                sha256 == profile.recipe.sha256
+            })
+        })
+    }
+
     fn clear_videos(&mut self) {
         for p in &mut self.previews {
             if !p.videos.is_empty() {
@@ -305,13 +317,11 @@ impl Plan {
     pub(super) fn confirm_metadata(&self) -> io::Result<Option<CsvProfile>> {
         let csv = self.csv.as_ref().map_err(|_| invalid())?.as_ref();
         self.check_profiles(csv).map_err(|_| invalid())?;
-        let Some(csv) = csv else { return Ok(None) };
-        let (bytes, _) = csv_bytes(&csv.profile.path).map_err(|_| invalid())?;
-        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
-        if sha256 != csv.profile.recipe.sha256 {
-            return Err(invalid());
+        // A password prompt may have kept the user waiting since confirmation.
+        if self.csv_recheck().is_some_and(|check| !check()) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(Some(csv.profile.clone()))
+        Ok(csv.map(|c| c.profile.clone()))
     }
 }
 

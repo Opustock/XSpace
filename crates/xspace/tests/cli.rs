@@ -256,6 +256,149 @@ fn upload_previews_what_each_agency_would_take() {
 }
 
 #[test]
+fn dreamstime_csv_previews_only_the_rewritten_destination_and_keeps_metadata_private() {
+    let t = TempDir::new();
+    let video = t.0.join("batch/dawn.mp4");
+    let csv = t.0.join("video rows.csv");
+    let original = xspace_upload::testing::mp4();
+    write(&video, &original);
+    let rows = b"Filename,Title,Description,keywords\ndawn.mp4,Morning,Misty hills,sunrise;river\nextra.mp4,Spare,Other,trees";
+    write(&csv, rows);
+    let row = xspace_upload::metadata::match_csv(rows, &["dawn.mp4"])
+        .unwrap()
+        .videos
+        .remove(0);
+    let size = original.len() as u64;
+    let sent = xspace_upload::metadata::mp4::prepare(&mut original.as_slice(), size, &row)
+        .unwrap()
+        .size;
+    let m = xspace_core::i18n::Messages::new(xspace_core::i18n::Lang::En);
+    let args = [
+        "upload",
+        video.to_str().unwrap(),
+        "--to",
+        "dreamstime,shutterstock",
+        "--dreamstime-csv",
+        csv.to_str().unwrap(),
+        "--dry-run",
+        "--yes",
+    ];
+    let o = xspace(&t.0, &args);
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    let text = stdout(&o);
+    assert!(
+        text.contains(&format!("Dreamstime: 1 file to send, {}", m.size(sent))),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Shutterstock: 1 file to send, {}", m.size(size))),
+        "{text}"
+    );
+    assert!(
+        text.contains("video rows.csv")
+            && text.contains("1 MP4 matched")
+            && text.contains("1 unused row"),
+        "{text}"
+    );
+    let mut id = vec!["--lang", "id"];
+    id.extend(args);
+    let id = stdout(&xspace(&t.0, &id));
+    assert!(
+        id.contains("1 MP4 cocok") && id.contains("1 baris tidak terpakai"),
+        "{id}"
+    );
+    let logs: String = fs::read_dir(xspace_core::paths::logs_dir(&t.0))
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    for value in ["Morning", "Misty hills", "sunrise", "extra.mp4"] {
+        assert!(!text.contains(value) && !id.contains(value) && !logs.contains(value));
+    }
+    assert!(!logs.contains("dawn.mp4") && !logs.contains("video rows.csv"));
+    assert!(!xspace_core::paths::uploads_dir(&t.0).exists());
+    assert_eq!(fs::read(video).unwrap(), original);
+    assert_eq!(fs::read(csv).unwrap(), rows);
+}
+
+#[test]
+fn dreamstime_csv_failures_block_every_destination_even_with_yes() {
+    let t = TempDir::new();
+    let video = t.0.join("batch/dawn.mp4");
+    let photo = t.0.join("batch/dawn.jpg");
+    let csv = t.0.join("rows.csv");
+    write(&video, &xspace_upload::testing::mp4());
+    write(&photo, &jpeg(3000, 2000, 3, 1000));
+    let run = |source: &Path, to: &str, flag: &str, lang: &str| {
+        let o = xspace(
+            &t.0,
+            &[
+                "--lang",
+                lang,
+                "upload",
+                source.to_str().unwrap(),
+                "--to",
+                to,
+                "--dreamstime-csv",
+                csv.to_str().unwrap(),
+                flag,
+            ],
+        );
+        assert_eq!(o.status.code(), Some(2), "{o:?}");
+        let text = stdout(&o);
+        assert!(
+            !text.contains("account") && !text.contains("Private title"),
+            "{text}"
+        );
+        assert!(!xspace_core::paths::uploads_dir(&t.0).exists());
+        text
+    };
+    assert!(run(&video, "shutterstock", "--yes", "en").contains("No MP4"));
+    assert!(run(&photo, "dreamstime", "--dry-run", "en").contains("No MP4"));
+    assert!(run(&video, "dreamstime", "--yes", "en").contains("read the CSV"));
+    write(
+        &csv,
+        b"Filename,Title,Description,Keywords\ndawn.mp4,Private title,,clouds",
+    );
+    for flag in ["--dry-run", "--yes"] {
+        let text = run(&video, "shutterstock,dreamstime", flag, "en");
+        assert!(text.contains("line 2, column 3"), "{text}");
+        let text = run(&video, "dreamstime", flag, "id");
+        assert!(text.contains("baris 2, kolom 3"), "{text}");
+    }
+    write(
+        &csv,
+        b"Filename,Title,Description,Keywords\nother.mp4,Private title,Day,clouds",
+    );
+    let text = run(&video, "dreamstime", "--yes", "en");
+    assert!(
+        text.contains("No matching row") && text.contains("dawn.mp4"),
+        "{text}"
+    );
+    write(
+        &csv,
+        b"Filename,Title,Description,Keywords\ndawn.mp4,Private title,Day,clouds",
+    );
+    write(&video, b"broken");
+    let text = run(&video, "dreamstime", "--yes", "en");
+    assert!(
+        text.contains("Invalid MP4") && text.contains("dawn.mp4"),
+        "{text}"
+    );
+    let original = xspace(
+        &t.0,
+        &[
+            "upload",
+            video.to_str().unwrap(),
+            "--to",
+            "dreamstime",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(original.status.code(), Some(0));
+    assert!(!stdout(&original).contains("CSV"));
+}
+
+#[test]
 fn dry_run_explains_skips_and_all_never_retries_uncertain_files() {
     let t = TempDir::new();
     let folder = batch(&t).canonicalize().unwrap();

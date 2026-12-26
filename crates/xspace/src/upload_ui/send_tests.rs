@@ -629,6 +629,7 @@ fn request(t: &TempDir) -> upload::Request {
     upload::Request {
         sources: vec![t.0.join("batch")],
         to: vec!["adobe".into()],
+        dreamstime_csv: None,
         subfolders: false,
         all: false,
         dry_run: false,
@@ -680,6 +681,55 @@ fn preview_cancel_invalid_source_and_missing_account_do_not_open_passwords() {
         ctx.config.upload.as_mut().unwrap().connections = Some(connections);
         assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
     }
+    assert!(!paths::uploads_dir(&t.0).exists());
+}
+
+#[test]
+fn a_csv_error_or_an_edit_during_confirmation_never_reads_a_password() {
+    let t = TempDir::new();
+    t.write("batch/one.mp4", &xspace_upload::testing::mp4());
+    let csv = t.write(
+        "rows.csv",
+        b"Filename,Title,Description,Keywords\none.mp4,First,Light,day",
+    );
+    let mut ctx = context(&t, 1, "en_US");
+    accounts::save(
+        &mut ctx,
+        find("dreamstime").unwrap(),
+        USER,
+        PASSWORD,
+        "127.0.0.1:1",
+        false,
+    )
+    .unwrap();
+    ctx.store = Box::new(NoRead);
+    let mut req = upload::Request {
+        to: vec!["dreamstime".into(), "adobe".into()],
+        dreamstime_csv: Some(csv.clone()),
+        ..request(&t)
+    };
+    let mut lines = Vec::new();
+    let rc = upload::run(
+        &ctx,
+        &req,
+        true,
+        |o| lines.extend(o.iter().map(|l| l.text.clone())),
+        || {
+            fs::write(
+                &csv,
+                b"Filename,Title,Description,Keywords\none.mp4,Other,Light,day",
+            )?;
+            Ok("yes".into())
+        },
+    );
+    assert_eq!(rc, 2);
+    assert!(lines.last().unwrap().contains("CSV changed"));
+    req.yes = true;
+    req.dry_run = true;
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), || unreachable!()), 0);
+    fs::remove_file(csv).unwrap();
+    req.dry_run = false;
+    assert_eq!(upload::run(&ctx, &req, false, |_| (), || unreachable!()), 2);
     assert!(!paths::uploads_dir(&t.0).exists());
 }
 

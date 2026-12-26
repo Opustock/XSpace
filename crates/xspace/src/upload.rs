@@ -4,9 +4,13 @@
 
 //! `xspace upload` and the review shared with the shell.
 
+pub mod metadata;
 pub mod send;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
 
 use xspace_core::{i18n::Messages, paths};
 use xspace_upload::{
@@ -28,6 +32,7 @@ const NAMES_SHOWN: usize = 10;
 pub struct Request {
     pub sources: Vec<PathBuf>,
     pub to: Vec<String>,
+    pub dreamstime_csv: Option<PathBuf>,
     pub subfolders: bool,
     pub all: bool,
     pub dry_run: bool,
@@ -71,7 +76,7 @@ pub fn run(
         .collect();
     let mode = if req.all { Mode::All } else { Mode::Remaining };
     let targets = vec![agencies; sources.len()];
-    let plan = match Plan::new(ctx.dir.as_deref(), &sources, &targets, mode) {
+    let mut plan = match Plan::new(ctx.dir.as_deref(), &sources, &targets, mode) {
         Ok(plan) => plan,
         Err(e) => {
             say(&vec![out(Tone::Fail, record_error(m, &e))]);
@@ -79,12 +84,14 @@ pub fn run(
         }
     };
 
+    // The plan keeps the error for both the report and the reservation guard.
+    let _ = plan.check_metadata(req.dreamstime_csv.as_deref(), &AtomicBool::new(false));
     let mut o = vec![out(Tone::Title, m.get("upload.title"))];
     let (lines, problems) = report(m, &plan);
     o.extend(lines);
     o.push(out(Tone::Plain, ""));
     if problems || req.dry_run || (!terminal && !req.yes) {
-        let note = if !terminal && !req.yes && !req.dry_run {
+        let note = if !problems && !terminal && !req.yes && !req.dry_run {
             "upload.send.preview_only"
         } else {
             "upload.dry_run"
@@ -110,6 +117,10 @@ pub fn run(
         }
     } else {
         say(&o);
+    }
+    if plan.csv_recheck().is_some_and(|check| !check()) {
+        say(&vec![out(Tone::Fail, m.get("upload.csv.changed"))]);
+        return 2;
     }
     let ready = match send::prepare(ctx, &plan) {
         Ok(ready) => ready,
@@ -254,7 +265,7 @@ pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
     let bases: Vec<_> = plan.sources().iter().map(|s| s.path.clone()).collect();
     let scan = plan.scan();
     let mut o = Vec::new();
-    let problems = source_lines(m, &bases, scan, &mut o);
+    let problems = source_lines(m, &bases, scan, &mut o) || plan.dreamstime_csv().is_err();
     if scan.files.is_empty() {
         o.push(out(Tone::Warn, m.get("upload.no_files")));
     }
@@ -266,6 +277,9 @@ pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
                 .into_iter()
                 .map(|text| out(Tone::Warn, text)),
         );
+    }
+    if let Some(line) = metadata::summary(m, plan) {
+        o.push(line);
     }
     if plan.has_held_files() {
         o.push(out(Tone::Warn, m.get("upload.record.hold")));

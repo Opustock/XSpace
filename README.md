@@ -135,6 +135,34 @@ How XSpace keeps a batch safe:
 - A finished upload is remembered for 30 days. Sending the same files again shows when they went, but doesn't stop
   you, so move sent files out of the folder.
 
+### Dreamstime video metadata
+
+By default every agency gets the original file. With `--dreamstime-csv`, XSpace adds titles, descriptions and
+keywords to MP4s on their way to Dreamstime. It doesn't edit the source, make a second copy on disk or upload the CSV.
+Photos and videos for other agencies stay as they are.
+
+```sh
+xspace upload batch --to dreamstime,shutterstock --dreamstime-csv videos.csv --dry-run
+```
+
+Use a UTF-8 CSV with a header and four required columns. For example:
+
+```csv
+Filename,Title,Description,Keywords
+coast.mp4,Rocky coast,Waves break on the shore,"waves, rocky coast, sea"
+```
+
+- Match the full name, including case and `.mp4`. Don't include a folder. Header names ignore case. Extra columns
+  are ignored and unused rows are counted. Separate keywords with commas or semicolons.
+- Choose a regular file, not a link. The limits are 8 MiB, 10,000 data rows, 64 columns, 16 KiB per field and
+  256 keywords per row.
+- This option supports a limited set of single-track AVC MP4s with the movie header before the media and no audio.
+  It won't replace existing titles, descriptions, keywords or XMP. A missing match, duplicate name, unsupported
+  video or invalid CSV stops the whole batch, even with `--yes`. Check with `--dry-run` before sending.
+- Keep the same CSV until all the videos for Dreamstime have gone through. If a video changes, XSpace won't
+  silently reuse its old metadata. An unfinished CSV upload prevents XSpace 0.1.1 from reading upload records in
+  the same settings folder. Finish it before switching back.
+
 ### Command line
 
 ```sh
@@ -148,7 +176,7 @@ Without a terminal, XSpace sends only with `--yes`. `--dry-run` never sends. Ctr
 stops. Pressing it again stops at once and removes partial files where it can.
 
 Exit codes: 0 when everything was sent or the preview is valid, 1 when the upload was cancelled, failed or didn't
-finish, and 2 for a wrong folder, agency or account.
+finish, and 2 for invalid input, including a failed CSV check.
 
 ### Settings and records
 
@@ -163,7 +191,9 @@ finish, and 2 for a wrong folder, agency or account.
   sent at a time per agency (4, at most 8), and `restart_slow = true` restarts transfers that slow to a trickle.
 - `logs/`: one file per month, kept for a year, with counts, sizes, times and reason codes only. File names, paths,
   usernames and passwords never go into them.
-- `uploads/`: the file names and their status at each agency, readable only by you.
+- `uploads/`: the file names and their status at each agency, readable only by you. An unfinished CSV upload also
+  records the CSV path, fingerprints of its contents and the video headers, source file identities and sizes, and
+  the metadata writer version. It doesn't store the titles, descriptions or keywords.
 - `known_hosts`: the keys of SFTP servers. The first connection records a server's key, and a key that changes is
   refused.
 

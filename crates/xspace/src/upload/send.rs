@@ -31,7 +31,7 @@ use crate::{
 use super::{escaped, record_error};
 
 pub fn has_work(plan: &Plan) -> bool {
-    plan.previews().iter().any(|p| !p.send.is_empty())
+    plan.dreamstime_csv().is_ok() && plan.previews().iter().any(|p| !p.send.is_empty())
 }
 
 pub struct Ready {
@@ -65,6 +65,9 @@ fn check_accounts(
 /// first password, and all passwords before claiming any files.
 pub fn prepare(ctx: &Ctx, plan: &Plan) -> Result<Ready, (Output, u8)> {
     let m = &ctx.msgs;
+    if plan.dreamstime_csv().is_err() {
+        return Err((vec![super::metadata::summary(m, plan).unwrap()], 2));
+    }
     let Some(trust) = ctx.trust() else {
         return Err((vec![out(Tone::Fail, m.get("settings.no_folder"))], 1));
     };
@@ -120,9 +123,14 @@ impl Ready {
         // A credential store prompt may have been open for a while.
         let batch = Batch::new(&plan);
         check_accounts(ctx, batch.destinations())?;
-        let reserved = plan
-            .reserve()
-            .map_err(|e| record_error(&ctx.msgs, &e).to_owned())?;
+        let with_csv = matches!(plan.dreamstime_csv(), Ok(Some(_)));
+        let reserved = plan.reserve().map_err(|e| {
+            if with_csv && e.kind() == std::io::ErrorKind::InvalidInput {
+                ctx.msgs.get("upload.csv.changed").to_owned()
+            } else {
+                record_error(&ctx.msgs, &e).to_owned()
+            }
+        })?;
         self.launch(ctx, batch, reserved)
     }
 
