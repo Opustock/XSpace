@@ -192,6 +192,16 @@ impl Plan {
         }
     }
 
+    fn exclude_csv(&self, path: &Path, id: Option<scan::Identity>) -> Result<(), MetadataError> {
+        for &index in self.previews.iter().flat_map(|p| &p.send) {
+            let file = &self.scan.files[index];
+            if file.path == path || (id.is_some() && file.identity == id) {
+                return Err(MetadataError::CsvInBatch { index });
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_csv(
         &mut self,
         requested: Option<&Path>,
@@ -222,13 +232,15 @@ impl Plan {
             .take(metadata::MAX_ROWS + 1)
             .collect();
         let Some(&first) = indices.first() else {
-            // A repeated command can still name the CSV after the last
-            // Dreamstime video was sent. Don't even open it for other agencies.
-            return if requested.is_some() && !self.selected_mp4 {
-                Err(MetadataError::Csv(CsvError::NoVideos))
-            } else {
-                Ok(None)
-            };
+            // A repeated command can still name the CSV after the last video.
+            // Don't require it to exist, but never send it as another file.
+            if requested.is_some() {
+                if !self.selected_mp4 {
+                    return Err(MetadataError::Csv(CsvError::NoVideos));
+                }
+                self.exclude_csv(path, scan::path_identity(path))?;
+            }
+            return Ok(None);
         };
         if indices.len() > metadata::MAX_ROWS {
             return Err(MetadataError::Csv(CsvError::TooManyVideos));
@@ -263,14 +275,7 @@ impl Plan {
             return Err(MetadataError::CsvPath);
         }
         let (bytes, id) = csv_bytes(&path)?;
-        if let Some(&index) = self
-            .previews
-            .iter()
-            .flat_map(|p| &p.send)
-            .find(|&&i| files[i].identity == Some(id))
-        {
-            return Err(MetadataError::CsvInBatch { index });
-        }
+        self.exclude_csv(&path, Some(id))?;
         let recipe = Recipe {
             writer: WRITER,
             sha256: Sha256::digest(&bytes).into(),

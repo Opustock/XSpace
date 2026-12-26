@@ -184,6 +184,31 @@ fn the_csv_must_be_bounded_regular_and_not_itself_going_to_an_agency() {
     );
 }
 
+#[test]
+fn a_filtered_csv_cannot_be_sent_as_a_photo() {
+    let (dir, _, csv) = videos();
+    let reserved = checked(&dir, BOTH, &csv).reserve().unwrap();
+    for name in ["a.mp4", "b.mp4"] {
+        let path = dir.0.join("batch").join(name);
+        reserved
+            .session
+            .checkpoint(DREAMSTIME, &path, Status::Sent)
+            .unwrap();
+    }
+    drop(reserved);
+    let photo = dir.0.join("batch/0.jpg");
+    fs::hard_link(&csv, &photo).unwrap();
+    for path in [&csv, &photo] {
+        let mut plan = review(&dir, BOTH, Mode::Remaining);
+        assert_eq!(plan.previews()[0].send, [0]);
+        assert_eq!(
+            check(&mut plan, Some(path)),
+            Err(&MetadataError::CsvInBatch { index: 0 })
+        );
+        assert!(plan.reserve().is_err());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn neither_the_csv_nor_a_video_may_be_replaced_with_a_link() {

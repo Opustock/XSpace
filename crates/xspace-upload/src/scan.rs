@@ -102,6 +102,25 @@ pub(crate) fn identity(
     })
 }
 
+/// Compare a selected spreadsheet with the upload list without reading it.
+/// A hard link can give the spreadsheet an otherwise eligible media name.
+pub(crate) fn path_identity(path: &Path) -> Option<Identity> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        Some(identity(&meta))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+        identity(&file, &meta)
+    }
+}
+
 /// For a metadata review both the CSV and each video must still be ordinary
 /// files when opened, even if a directory entry changed after the scan.
 pub(crate) fn open_regular(path: &Path) -> io::Result<(fs::File, u64, Identity)> {
