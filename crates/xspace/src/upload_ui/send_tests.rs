@@ -521,13 +521,8 @@ fn retry_reviews_only_this_runs_failures_without_resending_successes() {
     assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
 }
 
-#[test]
-fn a_retry_for_another_agency_does_not_need_the_finished_dreamstime_csv() {
-    let (_runtime, server) = local(SftpBehavior::default());
-    let t = TempDir::new();
-    let ctx = context(&t, server.port, "en_US");
-    let original = xspace_upload::testing::mp4();
-    let video = t.write("batch/clip.mp4", &original);
+fn sent_to_dreamstime(t: &TempDir) -> PathBuf {
+    let video = t.write("batch/clip.mp4", &xspace_upload::testing::mp4());
     let csv = t.write(
         "rows.csv",
         b"Filename,Title,Description,Keywords\nclip.mp4,Sunrise,Clear sky,light",
@@ -545,9 +540,93 @@ fn a_retry_for_another_agency_does_not_need_the_finished_dreamstime_csv() {
     plan.check_metadata(Some(&csv), &std::sync::atomic::AtomicBool::new(false))
         .unwrap();
     drop(plan.reserve().unwrap());
-    let (path, mut record) = tests::record(&t);
+    let (path, mut record) = tests::record(t);
     record["files"]["dreamstime"][0]["status"] = "sent".into();
     paths::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    csv
+}
+
+#[test]
+fn repeating_the_cli_command_checks_the_csv_only_if_dreamstime_still_needs_it() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    let ctx = context(&t, server.port, "en_US");
+    let csv = sent_to_dreamstime(&t);
+    fs::remove_file(&csv).unwrap();
+    let mut req = upload::Request {
+        to: vec!["dreamstime".into(), "adobe".into()],
+        dreamstime_csv: Some(csv),
+        yes: true,
+        all: true,
+        ..request(&t)
+    };
+    let run =
+        |request: &upload::Request| upload::run(&ctx, request, false, |_| (), || unreachable!());
+    assert_eq!(run(&req), 2);
+    assert_eq!(server.state().logins, 0);
+    req.all = false;
+    server.state().files.insert("clip.mp4".into(), vec![0]);
+    assert_eq!(run(&req), 1);
+    server.state().files.remove("clip.mp4");
+    assert_eq!(run(&req), 0);
+    assert_eq!(server.state().whole, ["clip.mp4"]);
+    assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+}
+
+#[test]
+fn switching_from_all_to_the_rest_hides_the_unneeded_csv() {
+    let t = TempDir::new();
+    let mut ctx = context(&t, 1, "en_US");
+    accounts::save(
+        &mut ctx,
+        find("dreamstime").unwrap(),
+        USER,
+        PASSWORD,
+        "127.0.0.1:1",
+        false,
+    )
+    .unwrap();
+    let csv = sent_to_dreamstime(&t);
+    let mut w = UploadWizard::new(&ctx, t.0.join("batch").to_str().unwrap());
+    use KeyCode::*;
+    for code in [
+        Enter,
+        Char(' '),
+        Down,
+        Char(' '),
+        Down,
+        Enter,
+        Char('2'),
+        Char('2'),
+        Char('2'),
+    ] {
+        w.on_key(&ctx, key(code));
+    }
+    assert_eq!(w.screen, Screen::CsvPath);
+    w.on_paste(&ctx, csv.to_str().unwrap());
+    w.on_key(&ctx, key(Enter));
+    assert!(screen(&w, &ctx).contains("1 MP4 matched"));
+    fs::remove_file(csv).unwrap();
+    for code in [Esc, Enter, Char('1')] {
+        w.on_key(&ctx, key(code));
+    }
+    let shown = screen(&w, &ctx);
+    assert_eq!(w.screen, Screen::Review, "{shown}");
+    assert!(w.review.items[SEND].enabled, "{shown}");
+    assert!(shown.contains("Already sent: 1"), "{shown}");
+    assert!(
+        !shown.contains("CSV") && !shown.contains("metadata"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_retry_for_another_agency_does_not_need_the_finished_dreamstime_csv() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    let ctx = context(&t, server.port, "en_US");
+    let original = xspace_upload::testing::mp4();
+    let csv = sent_to_dreamstime(&t);
     fs::remove_file(csv).unwrap();
     server.state().files.insert("clip.mp4".into(), vec![0]);
     let mut w = UploadWizard::new(&ctx, "");

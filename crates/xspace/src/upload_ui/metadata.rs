@@ -12,16 +12,6 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use super::*;
 use crate::upload::metadata::{filename, rows, summary};
-use xspace_upload::agency::Kind;
-
-fn videos(plan: &Plan) -> bool {
-    plan.previews().iter().any(|p| {
-        p.agency.id == "dreamstime"
-            && p.send
-                .iter()
-                .any(|&i| plan.scan().files[i].kind == Some(Kind::Video))
-    })
-}
 
 impl UploadWizard {
     pub(super) fn begin_review(&mut self, ctx: &Ctx, plan: Plan) {
@@ -29,7 +19,7 @@ impl UploadWizard {
             // A retry may have nothing left to send to Dreamstime.
             self.csv = old
                 .dreamstime_csv()
-                .filter(|_| videos(&plan))
+                .filter(|_| plan.has_dreamstime_videos())
                 .map(PathBuf::from);
         }
         self.check_csv(ctx, plan);
@@ -53,7 +43,8 @@ impl UploadWizard {
     }
 
     fn checked(&mut self, ctx: &Ctx, plan: Plan) {
-        let editable = self.csv.is_some() || (plan.original().is_none() && videos(&plan));
+        let editable = (plan.original().is_none() && plan.has_dreamstime_videos())
+            || (self.csv.is_some() && !matches!(plan.dreamstime_csv(), Ok(None)));
         self.review = review_menu(ctx, send::has_work(&plan), editable);
         self.plan = Some(plan);
         self.screen = Screen::Review;
@@ -173,7 +164,7 @@ impl UploadWizard {
                     .take(4)
                     .map(|t| Line::styled(t, style)),
             );
-        } else if videos(plan) {
+        } else if plan.has_dreamstime_videos() {
             lines.push(Line::styled(
                 ctx.msgs.get("upload.csv.plain").to_owned(),
                 s.dim,

@@ -47,6 +47,8 @@ pub struct Plan {
     related: Vec<Upload>,
     selected: BTreeMap<&'static str, HashSet<PathBuf>>,
     carried: Vec<Carried>,
+    /// An eligible MP4 before history, busy agencies and retries narrow the batch.
+    selected_mp4: bool,
     mode: Mode,
     csv: Result<Option<CheckedCsv>, MetadataError>,
 }
@@ -54,7 +56,8 @@ pub struct Plan {
 struct Carried {
     agency: &'static str,
     entry: Entry,
-    recipe: Option<Recipe>,
+    /// Index into the review's snapshot of related uploads.
+    owner: usize,
 }
 
 /// Two windows can see the same file fail for the same reason on different runs.
@@ -182,6 +185,7 @@ impl Plan {
             related: Vec::new(),
             selected: BTreeMap::new(),
             carried: Vec::new(),
+            selected_mp4: false,
             notes: BTreeMap::new(),
             csv: Ok(None),
         };
@@ -222,9 +226,12 @@ impl Plan {
     fn filter(&mut self) {
         for p in &mut self.previews {
             let id = p.agency.id;
+            if id == DREAMSTIME {
+                self.selected_mp4 = p.send.iter().any(|&i| self.scan.files[i].ext == ".mp4");
+            }
             let note = self.notes.get_mut(id).unwrap();
             let mut history = BTreeMap::new();
-            for upload in &self.related {
+            for (owner, upload) in self.related.iter().enumerate() {
                 let Some(entries) = upload.files.get(id) else {
                     continue;
                 };
@@ -249,7 +256,7 @@ impl Plan {
                     }
                     // An outstanding attempt takes precedence over an older success.
                     if entry.status != Status::Sent || !history.contains_key(&entry.path) {
-                        history.insert(&entry.path, (entry, upload.recipe()));
+                        history.insert(&entry.path, (entry, owner));
                     }
                 }
             }
@@ -272,7 +279,7 @@ impl Plan {
                 if note.busy {
                     return false;
                 }
-                if let Some(&(entry, recipe)) = history.get(&file.path) {
+                if let Some(&(entry, owner)) = history.get(&file.path) {
                     if entry.status.held() {
                         return false;
                     }
@@ -282,7 +289,7 @@ impl Plan {
                             self.carried.push(Carried {
                                 agency: id,
                                 entry: entry.clone(),
-                                recipe,
+                                owner,
                             });
                         }
                         return false;
@@ -318,7 +325,7 @@ impl Plan {
     /// a second window could have finished an entire upload during review.
     pub fn reserve(self) -> io::Result<Reserved> {
         let records = self.records.as_ref().ok_or_else(invalid)?;
-        let csv = self.confirm_metadata()?;
+        let mut csv = self.confirm_metadata()?;
         let catalog = records.catalog()?;
         let mut locks = Vec::new();
         let mut todo = HashSet::new();
@@ -347,11 +354,18 @@ impl Plan {
                 id += 1;
             }
             locks.push(records.lock_upload(id)?);
+            // The previous owner may finish during takeover. Keep its sent
+            // videos on the new record so another retry still skips them.
+            if !self.has_dreamstime_videos()
+                && let Some(sent) = self.carried.iter().find(|c| c.entry.video.is_some())
+            {
+                csv = self.related[sent.owner].dreamstime_csv.clone();
+            }
             let mut files = BTreeMap::<String, Vec<Entry>>::new();
             for old in self.carried {
                 // A later “send all” must not change how a skipped video was sent.
                 if old.entry.dreamstime_video(old.agency)
-                    && old.recipe != csv.as_ref().map(|c| c.recipe)
+                    && self.related[old.owner].recipe() != csv.as_ref().map(|c| c.recipe)
                 {
                     continue;
                 }

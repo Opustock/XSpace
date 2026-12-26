@@ -126,6 +126,16 @@ fn match_videos(
 }
 
 impl Plan {
+    /// Videos still due after filtering, including formats sent only as originals.
+    pub fn has_dreamstime_videos(&self) -> bool {
+        self.previews.iter().any(|p| {
+            p.agency.id == DREAMSTIME
+                && p.send
+                    .iter()
+                    .any(|&i| self.scan.files[i].kind == Some(Kind::Video))
+        })
+    }
+
     /// A separate, cancellable read-only step after new, resume or retry.
     /// None means originals for a new batch, the recorded choice on resume.
     /// A failed review blocks the entire reservation, including other agencies.
@@ -211,7 +221,9 @@ impl Plan {
             .take(metadata::MAX_ROWS + 1)
             .collect();
         let Some(&first) = indices.first() else {
-            return if requested.is_some() {
+            // A repeated command can still name the CSV after the last
+            // Dreamstime video was sent. Don't even open it for other agencies.
+            return if requested.is_some() && !self.selected_mp4 {
                 Err(MetadataError::Csv(CsvError::NoVideos))
             } else {
                 Ok(None)
