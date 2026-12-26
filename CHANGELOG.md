@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 - `/upload` and `xspace upload --dreamstime-csv` can add metadata from a CSV to MP4s sent to Dreamstime without changing the originals.
 - Retrying an unfinished upload skips videos already sent to Dreamstime, even across different CSVs, and doesn't need the CSV if no videos remain.
 - When resuming a video with metadata, XSpace checks that the source file and the CSV contents still match.
