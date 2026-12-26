@@ -59,7 +59,7 @@ pub fn run(ctx: &Ctx, request: &Request, terminal: bool, color: bool) -> u8 {
         stop,
         terminal::listen,
         say,
-        |prompt, stop| terminal::prompt(prompt, stop, color),
+        terminal::prompt,
     )
 }
 
@@ -70,10 +70,11 @@ fn run_with<L>(
     stop: Arc<AtomicBool>,
     listen: impl FnOnce(Arc<AtomicBool>) -> io::Result<L>,
     mut say: impl FnMut(&Output),
-    ask: impl FnOnce(&Output, &AtomicBool) -> io::Result<String>,
+    ask: impl FnOnce(&mut dyn FnMut(), &AtomicBool) -> io::Result<String>,
 ) -> u8 {
     let m = &ctx.msgs;
     let Ok(_listener) = listen(stop.clone()) else {
+        stop.store(true, Ordering::Relaxed);
         say(&vec![out(Tone::Fail, m.get("photo.signal"))]);
         return 1;
     };
@@ -119,22 +120,23 @@ fn run_with<L>(
         return 2;
     }
     if request.dry_run || counts.ready == 0 {
-        return u8::from(counts.rejected > 0);
+        return u8::from(counts.rejected > 0 || stop.load(Ordering::Relaxed));
     }
     if !request.yes {
         if !terminal {
             say(&vec![out(Tone::Fail, m.get("photo.need_yes"))]);
             return 2;
         }
-        let mut prompt = Vec::new();
         if counts.rejected > 0 {
-            prompt.push(out(
+            say(&vec![out(
                 Tone::Warn,
                 m.fmt("photo.partial", &[("n", &m.count(counts.rejected as u64))]),
-            ));
+            )]);
         }
-        prompt.push(out(Tone::Title, m.get("photo.prompt")));
-        if !ask(&prompt, &stop).is_ok_and(|s| s.trim().eq_ignore_ascii_case(m.get("photo.yes"))) {
+        let mut question = || say(&vec![out(Tone::Title, m.get("photo.prompt"))]);
+        if !ask(&mut question, &stop)
+            .is_ok_and(|s| s.trim().eq_ignore_ascii_case(m.get("photo.yes")))
+        {
             say(&vec![out(Tone::Dim, m.get("accounts.cli.cancelled"))]);
             return 1;
         }
@@ -143,11 +145,13 @@ fn run_with<L>(
         say(&vec![out(Tone::Warn, m.get("accounts.cli.cancelled"))]);
         return 1;
     }
-    let Ok(writer) = Writer::start(ctx, plan.clone(), stop) else {
+    let Ok(writer) = Writer::start(ctx, plan.clone(), stop.clone()) else {
         say(&vec![out(Tone::Fail, m.get("photo.worker"))]);
         return 1;
     };
-    drive(ctx, &plan, writer, say)
+    let rc = drive(ctx, &plan, writer, say);
+    // The writer can finish before stdout reports a broken pipe.
+    rc.max(u8::from(stop.load(Ordering::Relaxed)))
 }
 
 fn drive(ctx: &Ctx, plan: &Plan, writer: Writer, mut say: impl FnMut(&Output)) -> u8 {

@@ -96,10 +96,26 @@ fn clear_typeahead() -> io::Result<()> {
     Ok(())
 }
 
-pub fn prompt(lines: &Output, stop: &AtomicBool, color: bool) -> io::Result<String> {
-    // Don't accept a queued reply until the question has actually appeared.
-    output::try_print(lines, color)?;
-    clear_typeahead()?;
+fn ask(
+    show: impl FnOnce(),
+    stop: &AtomicBool,
+    clear: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    // The review has drained. Discard early input before asking, not after
+    // an immediate answer could already have arrived.
+    clear()?;
+    show();
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+pub fn prompt(show: &mut dyn FnMut(), stop: &AtomicBool) -> io::Result<String> {
+    ask(show, stop, clear_typeahead)?;
     let reader = thread::Builder::new()
         .name("xspace-photo-prompt".into())
         .spawn(crate::read_answer)?;
@@ -112,4 +128,24 @@ pub fn prompt(lines: &Output, stop: &AtomicBool, color: bool) -> io::Result<Stri
         thread::sleep(Duration::from_millis(25));
     }
     reader.join().map_err(|_| io::ErrorKind::Other)?
+}
+
+#[test]
+fn only_input_from_before_the_question_is_discarded() {
+    let stop = AtomicBool::new(false);
+    let queued = std::cell::Cell::new(Some("early"));
+    ask(
+        || {
+            assert_eq!(queued.replace(Some("immediate")), None);
+        },
+        &stop,
+        || {
+            assert_eq!(queued.take(), Some("early"));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(queued.get(), Some("immediate"));
+    let result = ask(|| stop.store(true, Ordering::Relaxed), &stop, || Ok(()));
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
 }

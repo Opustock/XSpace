@@ -85,15 +85,25 @@ fn confirmation_is_explicit_and_uses_the_current_language() {
             );
             assert!(!dir.join("Edited").exists());
         }
+        let asked = std::cell::Cell::new(false);
         let rc = run_with(
             &ctx,
             &req,
             true,
             Arc::default(),
             |_| Ok(()),
-            |_| {},
-            |prompt, _| {
-                assert_eq!(prompt.last().unwrap().text, ctx.msgs.get("photo.prompt"));
+            |lines| {
+                if lines
+                    .iter()
+                    .any(|line| line.text == ctx.msgs.get("photo.prompt"))
+                {
+                    asked.set(true);
+                }
+            },
+            |show, _| {
+                assert!(!asked.get());
+                show();
+                assert!(asked.get());
                 assert!(!dir.join("Edited").exists());
                 Ok(format!("{yes}\n"))
             },
@@ -199,6 +209,87 @@ fn interrupting_while_printing_the_review_does_not_prompt_or_start_a_writer() {
         assert_eq!(rc, 1);
         assert!(!dir.join("Edited").exists());
     }
+}
+
+#[test]
+fn failing_to_display_the_question_prevents_writes_even_with_a_yes_reply() {
+    let ctx = context();
+    let (_temp, dir) = batch();
+    let req = request(dir.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let rc = run_with(
+        &ctx,
+        &req,
+        true,
+        stop.clone(),
+        |_| Ok(()),
+        |lines| {
+            if lines.iter().any(|l| l.text == ctx.msgs.get("photo.prompt")) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        |show, _| {
+            show();
+            Ok("yes".into())
+        },
+    );
+    assert!(stop.load(Ordering::Relaxed));
+    assert_eq!(rc, 1);
+    assert!(!dir.join("Edited").exists());
+}
+
+#[test]
+fn an_interrupted_final_preview_line_is_not_success() {
+    let ctx = context();
+    let (_temp, dir) = batch();
+    let mut req = request(dir.clone());
+    req.dry_run = true;
+    req.yes = true;
+    let stop = Arc::new(AtomicBool::new(false));
+    let rc = run_with(
+        &ctx,
+        &req,
+        false,
+        stop.clone(),
+        |_| Ok(()),
+        |lines| {
+            if lines
+                .iter()
+                .any(|l| l.text == ctx.msgs.get("photo.preview"))
+            {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        |_, _| panic!("asked during a preview"),
+    );
+    assert!(stop.load(Ordering::Relaxed));
+    assert_eq!(rc, 1);
+    assert!(!dir.join("Edited").exists());
+}
+
+#[test]
+fn a_failed_summary_does_not_claim_success_or_remove_saved_copies() {
+    let ctx = context();
+    let (_temp, dir) = batch();
+    let mut req = request(dir.clone());
+    req.yes = true;
+    let stop = Arc::new(AtomicBool::new(false));
+    let rc = run_with(
+        &ctx,
+        &req,
+        false,
+        stop.clone(),
+        |_| Ok(()),
+        |lines| {
+            if lines.iter().any(|l| l.text.contains("Skipped: 0")) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+        |_, _| panic!("asked despite --yes"),
+    );
+    assert!(stop.load(Ordering::Relaxed));
+    assert_eq!(rc, 1);
+    assert_eq!(dir.join("Edited").read_dir().unwrap().count(), 2);
 }
 
 #[test]
