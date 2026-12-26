@@ -143,7 +143,7 @@ fn counts_only_include_ready_photos_in_resize_and_color_totals() {
     fs::write(dest.join("a.jpg"), b"old").unwrap();
     fs::write(
         dir.join("c.jpg"),
-        sample(false, &[(2, &icc(1, 1, &color::srgb().unwrap()))]),
+        sample(false, &[(2, &icc(1, 1, color::srgb().unwrap()))]),
     )
     .unwrap();
     let plan = Plan::review(&dir, Some(&dest), Max50Mp).unwrap();

@@ -15,7 +15,7 @@ fn exif_space(space: u16) -> Vec<u8> {
 
 #[test]
 fn an_explicit_srgb_tag_must_agree_with_the_profile() {
-    let srgb = icc(1, 1, &color::srgb().unwrap());
+    let srgb = icc(1, 1, color::srgb().unwrap());
     let p3 = icc(1, 1, &ColorProfile::new_display_p3().encode().unwrap());
     let tagged = |space, profile: &[u8]| sample(false, &[(1, &exif_space(space)), (2, profile)]);
     assert!(preview(&tagged(1, &srgb), Original).is_ok());
@@ -79,7 +79,7 @@ fn the_header_limit_includes_the_first_scan_header_but_not_pixels() {
 
 #[test]
 fn the_icc_cap_is_on_the_whole_profile_not_each_segment() {
-    let mut profile = color::srgb().unwrap();
+    let mut profile = color::srgb().unwrap().to_vec();
     for (len, expected) in [(color::MAX_ICC, true), (color::MAX_ICC + 1, false)] {
         profile.resize(len, 0);
         profile[..4].copy_from_slice(&(len as u32).to_be_bytes());

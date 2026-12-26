@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, LazyLock},
+};
 
 use moxcms::{
     ColorProfile, DataColorSpace, Layout, ParsingOptions, ProfileClass, RenderingIntent,
@@ -14,8 +17,19 @@ use crate::Error;
 pub(super) const MAX_ICC: usize = 1024 * 1024;
 pub(super) type Transform = Arc<Transform8BitExecutor>;
 
-pub(super) fn srgb() -> Result<Vec<u8>, Error> {
-    ColorProfile::new_srgb().encode().map_err(|_| Error::Encode)
+pub(super) fn srgb() -> Result<&'static [u8], Error> {
+    // The profile includes its creation time. Generate it once rather than
+    // giving otherwise identical exports different metadata a second apart.
+    static PROFILE: LazyLock<Result<Vec<u8>, Error>> =
+        LazyLock::new(|| ColorProfile::new_srgb().encode().map_err(|_| Error::Encode));
+    PROFILE.as_deref().map_err(|e| *e)
+}
+
+#[test]
+fn the_srgb_profile_is_shared_by_every_photo() {
+    let first = srgb().unwrap();
+    let next = srgb().unwrap();
+    assert_eq!(first.as_ptr(), next.as_ptr());
 }
 
 pub(super) fn transform(icc: &[u8]) -> Result<Transform, Error> {

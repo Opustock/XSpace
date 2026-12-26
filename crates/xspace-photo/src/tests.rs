@@ -164,10 +164,10 @@ fn display_p3_is_converted_before_writing_a_new_profile() {
 #[test]
 fn a_broken_profile_is_not_an_untagged_photo() {
     let profile = color::srgb().unwrap();
-    let single = icc(1, 1, &profile);
+    let single = icc(1, 1, profile);
     for bad in [
-        icc(0, 1, &profile),
-        icc(1, 2, &profile),
+        icc(0, 1, profile),
+        icc(1, 2, profile),
         icc(1, 1, &profile[..200]),
         icc(1, 1, b"not a profile"),
         b"ICC_PROFILE\0".to_vec(),
@@ -193,15 +193,15 @@ fn reject_inconsistent_icc_chunks_and_unsupported_profiles() {
         let jpeg = sample(false, &[(2, &first), (2, &second)]);
         assert_eq!(preview(&jpeg, Original), Err(Error::ColorProfile));
     }
-    let mut lut = profile.clone();
+    let mut lut = profile.to_vec();
     lut[132..136].copy_from_slice(b"A2B0");
-    let mut invalid_size = profile.clone();
+    let mut invalid_size = profile.to_vec();
     invalid_size.push(0);
-    let mut bad_table = profile;
+    let mut bad_table = profile.to_vec();
     bad_table[128..132].copy_from_slice(&u32::MAX.to_be_bytes());
-    let mut duplicate = color::srgb().unwrap();
+    let mut duplicate = profile.to_vec();
     duplicate.copy_within(132..136, 144);
-    let mut outside = color::srgb().unwrap();
+    let mut outside = profile.to_vec();
     outside[136..140].copy_from_slice(&u32::MAX.to_be_bytes());
     for invalid in [lut, invalid_size, bad_table, duplicate, outside] {
         let jpeg = sample(false, &[(2, &icc(1, 1, &invalid))]);

@@ -124,7 +124,7 @@ fn encode(rgb: &[u8], size: Dimensions) -> Result<Vec<u8>, Error> {
     encoder.set_sampling_factor(SamplingFactor::R_4_4_4);
     encoder.set_optimized_huffman_tables(true);
     encoder
-        .add_icc_profile(&color::srgb()?)
+        .add_icc_profile(color::srgb()?)
         .map_err(|_| Error::Encode)?;
     encoder
         .encode(rgb, size.width, size.height, ColorType::Rgb)
