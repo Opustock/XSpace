@@ -4,7 +4,12 @@
 
 //! A review is read-only. Only reserving the reviewed files changes ownership.
 
+mod dreamstime;
+
 use std::sync::{Arc, Mutex};
+
+use dreamstime::CheckedCsv;
+pub use dreamstime::MetadataError;
 
 use super::*;
 use crate::{
@@ -41,8 +46,15 @@ pub struct Plan {
     original: Option<Upload>,
     related: Vec<Upload>,
     selected: BTreeMap<&'static str, HashSet<PathBuf>>,
-    carried: BTreeMap<String, Vec<Entry>>,
+    carried: Vec<Carried>,
     mode: Mode,
+    csv: Result<Option<CheckedCsv>, MetadataError>,
+}
+
+struct Carried {
+    agency: &'static str,
+    entry: Entry,
+    recipe: Option<Recipe>,
 }
 
 /// Two windows can see the same file fail for the same reason on different runs.
@@ -75,7 +87,7 @@ impl Records {
             let pending = p.send.len();
             p.send.retain(|&i| retry.contains(&plan.scan.files[i].path));
             plan.notes.get_mut(id).unwrap().deferred = pending - p.send.len();
-            p.bytes = p.send.iter().map(|&i| plan.scan.files[i].size).sum();
+            p.recount(&plan.scan.files);
             p.cautions.retain(|(i, _)| p.send.binary_search(i).is_ok());
         }
         Ok(plan)
@@ -169,8 +181,9 @@ impl Plan {
             mode,
             related: Vec::new(),
             selected: BTreeMap::new(),
-            carried: BTreeMap::new(),
+            carried: Vec::new(),
             notes: BTreeMap::new(),
+            csv: Ok(None),
         };
         for p in &mut plan.previews {
             let note = plan.notes.entry(p.agency.id).or_default();
@@ -236,11 +249,11 @@ impl Plan {
                     }
                     // An outstanding attempt takes precedence over an older success.
                     if entry.status != Status::Sent || !history.contains_key(&entry.path) {
-                        history.insert(&entry.path, entry);
+                        history.insert(&entry.path, (entry, upload.recipe()));
                     }
                 }
             }
-            for e in history.values().filter(|e| e.status.held()) {
+            for (e, _) in history.values().filter(|(e, _)| e.status.held()) {
                 if self
                     .original
                     .as_ref()
@@ -254,30 +267,30 @@ impl Plan {
                     note.unconfirmed += usize::from(e.status == Status::Unconfirmed);
                 }
             }
-            p.bytes = 0;
             p.send.retain(|&i| {
                 let file = &self.scan.files[i];
                 if note.busy {
                     return false;
                 }
-                if let Some(&entry) = history.get(&file.path) {
+                if let Some(&(entry, recipe)) = history.get(&file.path) {
                     if entry.status.held() {
                         return false;
                     }
                     if entry.status == Status::Sent && self.mode == Mode::Remaining {
                         note.sent += 1;
                         if self.original.is_none() {
-                            self.carried
-                                .entry(id.to_string())
-                                .or_default()
-                                .push(entry.clone());
+                            self.carried.push(Carried {
+                                agency: id,
+                                entry: entry.clone(),
+                                recipe,
+                            });
                         }
                         return false;
                     }
                 }
-                p.bytes += file.size;
                 true
             });
+            p.recount(&self.scan.files);
             p.cautions.retain(|(i, _)| p.send.binary_search(i).is_ok());
         }
     }
@@ -305,6 +318,7 @@ impl Plan {
     /// a second window could have finished an entire upload during review.
     pub fn reserve(self) -> io::Result<Reserved> {
         let records = self.records.as_ref().ok_or_else(invalid)?;
+        let csv = self.confirm_metadata()?;
         let catalog = records.catalog()?;
         let mut locks = Vec::new();
         let mut todo = HashSet::new();
@@ -333,6 +347,16 @@ impl Plan {
                 id += 1;
             }
             locks.push(records.lock_upload(id)?);
+            let mut files = BTreeMap::<String, Vec<Entry>>::new();
+            for old in self.carried {
+                // A later “send all” must not change how a skipped video was sent.
+                if old.entry.dreamstime_video(old.agency)
+                    && old.recipe != csv.as_ref().map(|c| c.recipe)
+                {
+                    continue;
+                }
+                files.entry(old.agency.into()).or_default().push(old.entry);
+            }
             Upload {
                 id,
                 generation: 0,
@@ -340,10 +364,14 @@ impl Plan {
                 completed: None,
                 sources: self.sources.clone(),
                 targets: self.targets.clone(),
-                files: self.carried,
+                files,
+                dreamstime_csv: None,
                 taking_from: Vec::new(),
             }
         };
+        if csv.is_some() {
+            upload.dreamstime_csv = csv;
+        }
         upload.generation = upload.generation.checked_add(1).ok_or_else(invalid)?;
         for p in &self.previews {
             let id = p.agency.id;
@@ -353,7 +381,8 @@ impl Plan {
                 let file = &self.scan.files[i];
                 Entry {
                     path: file.path.clone(),
-                    size: file.size,
+                    size: p.size(&self.scan.files, i),
+                    video: p.videos.get(&i).map(|v| VideoSource::new(file, v)),
                     status: Status::Pending,
                     sent_ms: None,
                 }
@@ -412,6 +441,10 @@ impl Reserved {
         mut targets: BTreeMap<&str, Target>,
         options: Options,
     ) -> io::Result<Running> {
+        // A source-only sender must never receive a plan for a rewritten MP4.
+        if self.previews.iter().any(|p| !p.videos.is_empty()) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let mut destinations = Vec::new();
         for preview in self.previews.into_iter().filter(|p| !p.send.is_empty()) {
             let target = targets.remove(preview.agency.id).ok_or_else(invalid)?;

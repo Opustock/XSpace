@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// The file reader should stop at one byte past this limit.
 pub const MAX_CSV_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ROWS: usize = 10_000;
+pub(crate) const MAX_ROWS: usize = 10_000;
 const MAX_KEYWORDS: usize = 256;
 const HEADERS: [&str; 4] = ["Filename", "Title", "Description", "Keywords"];
 

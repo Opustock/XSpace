@@ -32,7 +32,7 @@ fn table(tag: &[u8; 4], values: &[u32]) -> Vec<u8> {
 
 // Three chunks, containing two, two and one samples. The media itself need
 // not decode: the prefix reader must not read even its first byte.
-fn source() -> Vec<u8> {
+pub(crate) fn source() -> Vec<u8> {
     let mut avc = [0; 78];
     avc[7] = 1;
     let config = atom(b"avcC", &[&[1, 66, 0, 10]]);
@@ -88,6 +88,8 @@ fn the_prefix_moves_every_chunk_without_reading_or_changing_any_sample() {
     let prefix = prepare(&mut reader, file.len() as u64, &row()).unwrap();
     assert_eq!(reader, b"abcdefghijklmno");
     assert_eq!(prefix.source_offset as usize, file.len() - reader.len());
+    let expected: [u8; 32] = Sha256::digest(&file[..file.len() - reader.len()]).into();
+    assert_eq!(prefix.source_sha256, expected);
     let mut new = prefix.bytes;
     let first = new.len();
     assert_eq!(prepare_file(&file).unwrap().bytes, new);

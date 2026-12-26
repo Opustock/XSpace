@@ -11,6 +11,8 @@ mod tags;
 
 use std::io::{self, Read};
 
+use sha2::{Digest, Sha256};
+
 use super::Metadata;
 
 const MAX_PREFIX: usize = 1024 * 1024;
@@ -39,6 +41,8 @@ pub struct Prefix {
     pub bytes: Vec<u8>,
     /// Where the unchanged media starts in the source.
     pub source_offset: u64,
+    /// All source bytes through the mdat header, before relocation.
+    pub source_sha256: [u8; 32],
     /// Expected length after sending the prefix and the rest of the source.
     pub size: u64,
 }
@@ -100,7 +104,12 @@ fn finish(rest: &[u8]) -> Result<(), Error> {
     }
 }
 
-fn top(reader: &mut impl Read, offset: &mut usize, tag: &[u8; 4]) -> Result<Vec<u8>, Error> {
+fn top(
+    reader: &mut impl Read,
+    offset: &mut usize,
+    hash: &mut Sha256,
+    tag: &[u8; 4],
+) -> Result<Vec<u8>, Error> {
     let mut h = [0; 8];
     reader.read_exact(&mut h)?;
     let len = header(&h, tag)?;
@@ -110,6 +119,8 @@ fn top(reader: &mut impl Read, offset: &mut usize, tag: &[u8; 4]) -> Result<Vec<
     *offset += len;
     let mut bytes = vec![0; len - 8];
     reader.read_exact(&mut bytes)?;
+    hash.update(h);
+    hash.update(&bytes);
     Ok(bytes)
 }
 
@@ -147,17 +158,19 @@ fn user_data(mut data: &mut [u8], row: &Metadata) -> Result<Vec<u8>, Error> {
 pub fn prepare(source: &mut impl Read, size: u64, row: &Metadata) -> Result<Prefix, Error> {
     let file_size = u32::try_from(size).map_err(|_| Error::TooLarge)?;
     let mut offset = 0;
-    let brand = top(source, &mut offset, b"ftyp")?;
+    let mut hash = Sha256::new();
+    let brand = top(source, &mut offset, &mut hash, b"ftyp")?;
     if brand.len() < 8 || !brand.len().is_multiple_of(4) || !brand.starts_with(b"isom") {
         return Err(Error::Unsupported);
     }
-    let mut movie = top(source, &mut offset, b"moov")?;
-    let free = top(source, &mut offset, b"free")?;
+    let mut movie = top(source, &mut offset, &mut hash, b"moov")?;
+    let free = top(source, &mut offset, &mut hash, b"free")?;
     if !free.is_empty() {
         return Err(Error::Unsupported);
     }
     let mut media = [0; 8];
     source.read_exact(&mut media)?;
+    hash.update(media);
     let media_len = header(&media, b"mdat")?;
     if offset.checked_add(media_len) != Some(file_size as usize) || media_len == 8 {
         return Err(Error::Invalid);
@@ -194,9 +207,10 @@ pub fn prepare(source: &mut impl Read, size: u64, row: &Metadata) -> Result<Pref
     Ok(Prefix {
         bytes,
         source_offset: source_offset as u64,
+        source_sha256: hash.finalize().into(),
         size: u64::from(size),
     })
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

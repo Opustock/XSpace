@@ -9,7 +9,7 @@
 mod plan;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -24,7 +24,9 @@ use crate::{
 };
 
 pub(crate) use plan::Session;
-pub use plan::{Mode, Notes, Plan, Reserved, RunId};
+pub use plan::{MetadataError, Mode, Notes, Plan, Reserved, RunId};
+
+const DREAMSTIME: &str = "dreamstime";
 
 const RETENTION_MS: i64 = 30 * 86_400_000;
 
@@ -53,14 +55,57 @@ impl Status {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Recipe {
+    writer: u32,
+    sha256: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CsvProfile {
+    path: PathBuf,
+    recipe: Recipe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct VideoSource {
+    size: u64,
+    identity: scan::Identity,
+    prefix_sha256: [u8; 32],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The last component is also the name at the agency.
     pub path: PathBuf,
+    /// Bytes at the agency, not necessarily the length on disk.
     pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video: Option<VideoSource>,
     pub status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     sent_ms: Option<i64>,
+}
+
+impl Entry {
+    fn dreamstime_video(&self, agency: &str) -> bool {
+        agency == DREAMSTIME
+            && self.path.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov")
+            })
+    }
+
+    fn valid_video(&self, agency: &str, with_csv: bool) -> bool {
+        if !with_csv || !self.dreamstime_video(agency) {
+            return self.video.is_none();
+        }
+        self.path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+            && self
+                .video
+                .is_some_and(|v| v.identity.modified.is_some() && v.size > 0 && v.size < self.size)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +119,9 @@ pub struct Upload {
     sources: Vec<Source>,
     targets: Vec<Vec<String>>,
     files: BTreeMap<String, Vec<Entry>>,
+    // Older versions reject unknown upload fields, but ignore new entry fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dreamstime_csv: Option<CsvProfile>,
     /// Written with the new owner, cleared after the old owners are updated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     taking_from: Vec<u64>,
@@ -97,6 +145,14 @@ impl Upload {
         &self.files
     }
 
+    pub fn dreamstime_csv(&self) -> Option<&Path> {
+        self.dreamstime_csv.as_ref().map(|c| c.path.as_path())
+    }
+
+    fn recipe(&self) -> Option<Recipe> {
+        self.dreamstime_csv.as_ref().map(|c| c.recipe)
+    }
+
     pub fn finished(&self) -> bool {
         self.completed.is_some()
     }
@@ -116,11 +172,20 @@ impl Upload {
             .all(|e| e.status == Status::Sent)
     }
 
+    fn has_dreamstime_videos(&self) -> bool {
+        self.files
+            .get(DREAMSTIME)
+            .is_some_and(|entries| entries.iter().any(|e| e.dreamstime_video(DREAMSTIME)))
+    }
+
     fn valid(&self, id: u64) -> bool {
         let known = |name: &String| agency::find(name).is_some_and(|a| a.id == name);
         self.id == id
             && !self.files.is_empty()
             && self.completed.is_some() == self.done()
+            && self.dreamstime_csv.as_ref().is_none_or(|csv| {
+                !self.finished() && csv.path.is_absolute() && self.has_dreamstime_videos()
+            })
             && self.sources.len() == self.targets.len()
             && self.sources.iter().all(|s| s.path.is_absolute())
             && self.targets.iter().flatten().all(known)
@@ -130,6 +195,7 @@ impl Upload {
                     && !entries.is_empty()
                     && entries.iter().all(|e| {
                         e.path.is_absolute()
+                            && e.valid_video(name, self.dreamstime_csv.is_some())
                             && seen.insert(&e.path)
                             && self.sources.iter().zip(&self.targets).any(|(s, row)| {
                                 row.contains(name)
@@ -307,8 +373,15 @@ impl Records {
         }
         if upload.done() {
             upload.completed.get_or_insert_with(now_ms);
+            upload.dreamstime_csv = None;
+            for entry in upload.files.values_mut().flatten() {
+                entry.video = None;
+            }
         } else {
             upload.completed = None;
+            if upload.dreamstime_csv.is_some() && !upload.has_dreamstime_videos() {
+                upload.dreamstime_csv = None;
+            }
         }
         write(&self.path(upload.id), upload)
     }
@@ -497,16 +570,25 @@ impl Catalog<'_> {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 result => result?,
             };
+            let same_recipe = old.recipe() == owner.recipe();
             for (agency, entries) in &mut old.files {
                 if let Some(taken) = owner.files.get(agency) {
-                    let paths: HashSet<_> = taken
+                    let paths: HashMap<_, _> = taken
                         .iter()
                         .filter(|e| e.status == Status::Pending)
-                        .map(|e| &e.path)
+                        .map(|e| (&e.path, e))
                         .collect();
-                    entries.retain(|e| {
-                        e.status == Status::Sent || e.status.held() || !paths.contains(&e.path)
-                    });
+                    for entry in entries.iter().filter(|e| e.status != Status::Sent) {
+                        if let Some(next) = paths.get(&entry.path)
+                            && (entry.status.held()
+                                || entry.video != next.video
+                                || (entry.video.is_some()
+                                    && (!same_recipe || entry.size != next.size)))
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                    entries.retain(|e| e.status == Status::Sent || !paths.contains_key(&e.path));
                 }
             }
             self.records.save(&mut old)?;

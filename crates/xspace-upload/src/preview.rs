@@ -3,13 +3,14 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 //! What each agency would get from an upload, and why the rest stays behind.
-//! Everything here works on the scan's results and never opens a file, so each
-//! rule can be tested with plain values.
+//! Rules work on the scan's results. The upload plan may then prepare a
+//! different version of a video for Dreamstime alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     agency::{Agency, Kind, Rules, Size},
+    metadata::Metadata,
     scan::File,
 };
 
@@ -64,6 +65,32 @@ pub struct AgencyPreview {
     pub bytes: u64,
     pub refused: Vec<(usize, Refusal)>,
     pub cautions: Vec<(usize, Caution)>,
+    pub(crate) videos: BTreeMap<usize, Video>,
+}
+
+/// Keep the recipe, not a batch's worth of MP4 prefixes.
+#[derive(Debug)]
+pub(crate) struct Video {
+    pub row: Metadata,
+    pub size: u64,
+    pub source_sha256: [u8; 32],
+}
+
+impl AgencyPreview {
+    /// Bytes to send for this scan index. The source size never changes.
+    pub fn size(&self, files: &[File], index: usize) -> u64 {
+        self.videos
+            .get(&index)
+            .map_or_else(|| files[index].size, |v| v.size)
+    }
+
+    pub fn metadata(&self, index: usize) -> Option<&Metadata> {
+        self.videos.get(&index).map(|v| &v.row)
+    }
+
+    pub(crate) fn recount(&mut self, files: &[File]) {
+        self.bytes = self.send.iter().map(|&i| self.size(files, i)).sum();
+    }
 }
 
 /// The preview for each agency, in the order they first appear in `targets`,
@@ -102,6 +129,7 @@ fn preview_one(
         bytes: 0,
         refused: Vec::new(),
         cautions: Vec::new(),
+        videos: BTreeMap::new(),
     };
     // Names already going, ignoring case: servers and spreadsheets may not tell them apart.
     let mut taken: HashMap<String, usize> = HashMap::new();
@@ -140,25 +168,29 @@ fn is_plain(stem: &str) -> bool {
 /// One file against one agency's rules, except for names shared with other
 /// files, which `preview` handles.
 pub fn check(file: &File, rules: &Rules) -> Result<Vec<Caution>, Refusal> {
+    check_size(file, rules, file.size)
+}
+
+pub(crate) fn check_size(file: &File, rules: &Rules, size: u64) -> Result<Vec<Caution>, Refusal> {
     let Some(name) = file.name.as_deref() else {
         return Err(Refusal::NameNotText);
     };
     if name.chars().any(|c| c.is_control() || c == '\\') {
         return Err(Refusal::UnsafeName);
     }
-    if file.size == 0 {
+    if size == 0 {
         return Err(Refusal::Empty);
     }
     let Some(format) = rules.format(&file.ext) else {
         return Err(Refusal::Type);
     };
     if let Some(min) = format.min_size
-        && file.size < min.low()
+        && size < min.low()
     {
         return Err(Refusal::TooSmall(min));
     }
     if let Some(max) = format.max_size
-        && file.size > max.high()
+        && size > max.high()
     {
         return Err(Refusal::TooBig(max));
     }

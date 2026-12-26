@@ -33,7 +33,7 @@ pub struct File {
     /// Its extension in lowercase with the dot, or "" without one.
     pub ext: String,
     pub size: u64,
-    /// Checked against the open handle before sending, not stored across scans.
+    /// Checked against the open handle before sending.
     pub identity: Option<Identity>,
     pub kind: Option<Kind>,
     /// The size read from an image's header.
@@ -44,11 +44,11 @@ pub struct File {
 
 /// The same path and length needn't mean the same file: even an ancestor
 /// directory may have been replaced since the preview.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Identity {
     volume: u64,
     number: u64,
-    modified: Option<std::time::SystemTime>,
+    pub(crate) modified: Option<std::time::SystemTime>,
 }
 
 #[cfg(unix)]
@@ -80,6 +80,42 @@ pub(crate) fn identity(
         number: u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
         modified: meta.modified().ok(),
     })
+}
+
+/// For a metadata review both the CSV and each video must still be ordinary
+/// files when opened, even if a directory entry changed after the scan.
+pub(crate) fn open_regular(path: &Path) -> io::Result<(fs::File, u64, Identity)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let (size, id) = details(&file)?;
+    Ok((file, size, id))
+}
+
+pub(crate) fn details(file: &fs::File) -> io::Result<(u64, Identity)> {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    let id = identity(&meta);
+    #[cfg(windows)]
+    let id = identity(file, &meta).ok_or(io::ErrorKind::InvalidData)?;
+    if id.modified.is_none() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((meta.len(), id))
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
