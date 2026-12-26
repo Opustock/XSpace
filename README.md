@@ -169,8 +169,10 @@ coast.mp4,Rocky coast,Waves break on the shore,"waves, rocky coast, sea"
 - Keep the original videos in place. Replacing a video or reconnecting a drive can change its file identity.
   If XSpace can't verify the original, it won't reuse the metadata. Check the file and what already arrived
   at the agency before starting over.
-- An unfinished CSV upload prevents XSpace 0.1.1 from reading upload records in the same settings folder.
-  Finish it before switching back.
+- XSpace remembers which videos have already reached Dreamstime even if a new upload takes over the other
+  destinations. By default a video sent with a different CSV won't be resent as part of the new upload.
+- XSpace 0.1.1 can't read upload records while an unfinished upload uses a CSV or carries delivery history from
+  a CSV upload. Finish these uploads before switching back.
 
 ### Command line
 

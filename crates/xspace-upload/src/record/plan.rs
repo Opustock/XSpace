@@ -214,6 +214,11 @@ impl Plan {
             .into_iter()
             .filter(|u| {
                 self.original.as_ref().is_some_and(|old| old.id == u.id)
+                    || self.selected.get(DREAMSTIME).is_some_and(|paths| {
+                        u.dreamstime_receipts
+                            .iter()
+                            .any(|path| paths.contains(path))
+                    })
                     || u.files.iter().any(|(id, entries)| {
                         self.selected
                             .get(id.as_str())
@@ -231,7 +236,11 @@ impl Plan {
             }
             let note = self.notes.get_mut(id).unwrap();
             let mut history = BTreeMap::new();
+            let mut receipts: HashSet<&PathBuf> = HashSet::new();
             for (owner, upload) in self.related.iter().enumerate() {
+                if id == DREAMSTIME && self.original.is_none() {
+                    receipts.extend(&upload.dreamstime_receipts);
+                }
                 let Some(entries) = upload.files.get(id) else {
                     continue;
                 };
@@ -276,15 +285,12 @@ impl Plan {
             }
             p.send.retain(|&i| {
                 let file = &self.scan.files[i];
-                if note.busy {
-                    return false;
-                }
                 if let Some(&(entry, owner)) = history.get(&file.path) {
                     if entry.status.held() {
                         return false;
                     }
-                    if entry.status == Status::Sent && self.mode == Mode::Remaining {
-                        note.sent += 1;
+                    if entry.status == Status::Sent && (note.busy || self.mode == Mode::Remaining) {
+                        note.sent += usize::from(!note.busy);
                         if self.original.is_none() {
                             self.carried.push(Carried {
                                 agency: id,
@@ -294,12 +300,35 @@ impl Plan {
                         }
                         return false;
                     }
+                } else if !note.busy
+                    && self.mode == Mode::Remaining
+                    && receipts.contains(&file.path)
+                {
+                    note.sent += 1;
+                    return false;
                 }
-                true
+                !note.busy
             });
             p.recount(&self.scan.files);
             p.cautions.retain(|(i, _)| p.send.binary_search(i).is_ok());
         }
+    }
+
+    /// Don't pick an arbitrary CSV when the selection spans several old
+    /// profiles. Their deliveries still count, but cannot share a recipe.
+    fn carried_csv(&self) -> Option<CsvProfile> {
+        if self.has_dreamstime_videos() {
+            return None;
+        }
+        let mut owners = self
+            .carried
+            .iter()
+            .filter(|c| c.entry.dreamstime_video(c.agency))
+            .map(|c| &self.related[c.owner]);
+        let csv = owners.next()?.dreamstime_csv.as_ref()?;
+        owners
+            .all(|u| u.recipe() == Some(csv.recipe))
+            .then(|| csv.clone())
     }
 
     pub fn scan(&self) -> &Scan {
@@ -356,11 +385,7 @@ impl Plan {
             locks.push(records.lock_upload(id)?);
             // The previous owner may finish during takeover. Keep its sent
             // videos on the new record so another retry still skips them.
-            if !self.has_dreamstime_videos()
-                && let Some(sent) = self.carried.iter().find(|c| c.entry.video.is_some())
-            {
-                csv = self.related[sent.owner].dreamstime_csv.clone();
-            }
+            csv = csv.or_else(|| self.carried_csv());
             let mut files = BTreeMap::<String, Vec<Entry>>::new();
             for old in self.carried {
                 // A later “send all” must not change how a skipped video was sent.
@@ -380,6 +405,7 @@ impl Plan {
                 targets: self.targets.clone(),
                 files,
                 dreamstime_csv: None,
+                dreamstime_receipts: BTreeSet::new(),
                 taking_from: Vec::new(),
             }
         };
@@ -415,6 +441,9 @@ impl Plan {
                 drop(records.current(old)?);
                 upload.taking_from.push(old.id);
             }
+        }
+        if self.original.is_none() {
+            upload.inherit_receipts(&self.related, self.selected.get(DREAMSTIME));
         }
         records.save(&mut upload)?;
         if !upload.taking_from.is_empty() {

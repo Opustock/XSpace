@@ -9,7 +9,7 @@
 mod plan;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io,
     path::{Path, PathBuf},
@@ -85,12 +85,14 @@ pub struct Entry {
     sent_ms: Option<i64>,
 }
 
+fn video_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov"))
+}
+
 impl Entry {
     fn dreamstime_video(&self, agency: &str) -> bool {
-        agency == DREAMSTIME
-            && self.path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov")
-            })
+        agency == DREAMSTIME && video_path(&self.path)
     }
 
     fn valid_video(&self, agency: &str, with_csv: bool) -> bool {
@@ -120,6 +122,10 @@ pub struct Upload {
     // Older versions reject unknown upload fields, but ignore new entry fields.
     #[serde(skip_serializing_if = "Option::is_none")]
     dreamstime_csv: Option<CsvProfile>,
+    // Deliveries from a different profile or an agency not in this run.
+    // They suppress duplicates but aren't members that resume can resend.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    dreamstime_receipts: BTreeSet<PathBuf>,
     /// Written with the new owner, cleared after the old owners are updated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     taking_from: Vec<u64>,
@@ -177,12 +183,23 @@ impl Upload {
     }
 
     fn valid(&self, id: u64) -> bool {
+        let covers = |s: &Source, path: &Path| {
+            s.path == path
+                || path.parent() == Some(&s.path)
+                || (s.subfolders && path.starts_with(&s.path))
+        };
         let known = |name: &String| agency::find(name).is_some_and(|a| a.id == name);
         self.id == id
             && !self.files.is_empty()
             && self.completed.is_some() == self.done()
             && self.dreamstime_csv.as_ref().is_none_or(|csv| {
                 !self.finished() && csv.path.is_absolute() && self.has_dreamstime_videos()
+            })
+            && self.dreamstime_receipts.iter().all(|path| {
+                !self.finished()
+                    && path.is_absolute()
+                    && video_path(path)
+                    && self.sources.iter().any(|s| covers(s, path))
             })
             && self.sources.len() == self.targets.len()
             && self.sources.iter().all(|s| s.path.is_absolute())
@@ -194,13 +211,13 @@ impl Upload {
                     && entries.iter().all(|e| {
                         e.path.is_absolute()
                             && e.valid_video(name, self.dreamstime_csv.is_some())
+                            && (name != DREAMSTIME || !self.dreamstime_receipts.contains(&e.path))
                             && seen.insert(&e.path)
-                            && self.sources.iter().zip(&self.targets).any(|(s, row)| {
-                                row.contains(name)
-                                    && (s.path == e.path
-                                        || e.path.parent() == Some(&s.path)
-                                        || (s.subfolders && e.path.starts_with(&s.path)))
-                            })
+                            && self
+                                .sources
+                                .iter()
+                                .zip(&self.targets)
+                                .any(|(s, row)| row.contains(name) && covers(s, &e.path))
                     })
             })
     }
@@ -372,6 +389,7 @@ impl Records {
         if upload.done() {
             upload.completed.get_or_insert_with(now_ms);
             upload.dreamstime_csv = None;
+            upload.dreamstime_receipts.clear();
             for entry in upload.files.values_mut().flatten() {
                 entry.video = None;
             }

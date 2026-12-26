@@ -594,6 +594,136 @@ fn a_csv_flag_for_held_or_busy_videos_does_not_block_another_agency() {
     assert_eq!(records.load(held.id).unwrap(), held);
 }
 
+fn sent_video(dir: &TempDir, name: &str, csv: Option<&Path>) {
+    let path = dir.0.join("batch").join(name);
+    let mut plan = Plan::new(
+        Some(&dir.0),
+        &[Source {
+            path: path.clone(),
+            subfolders: false,
+        }],
+        &[BOTH.iter().map(|id| find(id).unwrap()).collect()],
+        Mode::Remaining,
+    )
+    .unwrap();
+    check(&mut plan, csv).unwrap();
+    let reserved = plan.reserve().unwrap();
+    reserved
+        .session
+        .checkpoint(DREAMSTIME, &path, Status::Sent)
+        .unwrap();
+}
+
+#[test]
+fn different_recipes_do_not_erase_each_others_successes() {
+    for original in [true, false] {
+        let (dir, records, csv) = videos();
+        let other = dir.write("other.csv", CSV.replace("Red", "Tan").as_bytes());
+        sent_video(&dir, "a.mp4", Some(&csv));
+        sent_video(&dir, "b.mp4", (!original).then_some(other.as_path()));
+        for _ in 0..3 {
+            let plan = review(&dir, BOTH, Mode::Remaining);
+            assert!(plan.previews()[0].send.is_empty());
+            assert_eq!(plan.notes(find(DREAMSTIME).unwrap()).sent, 2);
+            assert_eq!(plan.previews()[1].send, [0, 1]);
+            drop(plan.reserve().unwrap());
+        }
+        let unfinished = records.unfinished().unwrap();
+        assert_eq!(unfinished.len(), 1);
+        // No single CSV represents the deliveries in the combined batch.
+        assert!(unfinished[0].dreamstime_csv().is_none());
+        let ds_only = review(&dir, &[DREAMSTIME], Mode::Remaining);
+        assert!(ds_only.previews()[0].send.is_empty());
+        assert_eq!(review(&dir, BOTH, Mode::All).previews()[0].send, [0, 1]);
+    }
+}
+
+#[test]
+fn adding_a_video_with_a_new_recipe_does_not_requeue_the_old_one() {
+    for embed in [false, true] {
+        let (dir, records, csv) = videos();
+        sent_video(&dir, "a.mp4", Some(&csv));
+        fs::write(&csv, CSV.replace("Red", "Tan")).unwrap();
+        let mut plan = review(&dir, BOTH, Mode::Remaining);
+        check(&mut plan, embed.then_some(csv.as_path())).unwrap();
+        assert_eq!(plan.previews()[0].send, [1]);
+        drop(plan.reserve().unwrap());
+        let old = records.unfinished().unwrap().remove(0);
+        assert_eq!(
+            records.resume(&old, Mode::All).unwrap().previews()[0].send,
+            [1]
+        );
+        let mut next = review(&dir, BOTH, Mode::Remaining);
+        assert_eq!(next.previews()[0].send, [1]);
+        check(&mut next, embed.then_some(csv.as_path())).unwrap();
+        let reserved = next.reserve().unwrap();
+        let current = records.unfinished().unwrap().remove(0);
+        for (id, entries) in current.files() {
+            for e in entries {
+                reserved
+                    .session
+                    .checkpoint(id, &e.path, Status::Sent)
+                    .unwrap();
+            }
+        }
+        drop(reserved);
+        legacy(&records, &records.load(current.id).unwrap());
+        assert_eq!(
+            review(&dir, BOTH, Mode::Remaining).previews()[0].send,
+            [0, 1]
+        );
+    }
+}
+
+#[test]
+fn taking_over_only_originals_does_not_forget_an_earlier_dreamstime_delivery() {
+    for busy in [true, false] {
+        let (dir, records, csv) = videos();
+        sent_video(&dir, "a.mp4", Some(&csv));
+        let lock = busy.then(|| records.lock_agency(find(DREAMSTIME).unwrap()).unwrap());
+        let targets = if busy { BOTH } else { &["shutterstock"] };
+        let plan = review(&dir, targets, Mode::Remaining);
+        drop(plan.reserve().unwrap());
+        drop(lock);
+        let later = review(&dir, BOTH, Mode::Remaining);
+        assert_eq!(later.previews()[0].send, [1]);
+        assert_eq!(later.notes(find(DREAMSTIME).unwrap()).sent, 1);
+    }
+}
+
+#[test]
+fn an_earlier_receipt_never_overrides_a_new_attempt_or_a_hold() {
+    let (dir, records, csv) = videos();
+    sent_video(&dir, "a.mp4", Some(&csv));
+    drop(
+        review(&dir, &["shutterstock"], Mode::Remaining)
+            .reserve()
+            .unwrap(),
+    );
+    let receipts = records.unfinished().unwrap().remove(0);
+    assert_eq!(receipts.dreamstime_receipts.len(), 1);
+    let a = dir.0.join("batch/a.mp4");
+    let reserved = review(&dir, &[DREAMSTIME], Mode::All).reserve().unwrap();
+    reserved
+        .session
+        .checkpoint(DREAMSTIME, &a, Status::Failed("timeout".into()))
+        .unwrap();
+    drop(reserved);
+    let retry = review(&dir, &[DREAMSTIME], Mode::Remaining);
+    assert_eq!(retry.previews()[0].send, [0, 1]);
+    let reserved = retry.reserve().unwrap();
+    reserved
+        .session
+        .checkpoint(DREAMSTIME, &a, Status::Unconfirmed)
+        .unwrap();
+    drop(reserved);
+    for mode in [Mode::Remaining, Mode::All] {
+        let later = review(&dir, &[DREAMSTIME], mode);
+        assert_eq!(later.notes(find(DREAMSTIME).unwrap()).unconfirmed, 1);
+        assert_eq!(later.previews()[0].send, [1]);
+    }
+}
+
 #[test]
 fn original_retries_do_not_read_the_csv_or_lose_deferred_videos() {
     let (dir, records, csv) = videos();

@@ -126,6 +126,45 @@ fn match_videos(
     })
 }
 
+impl Upload {
+    /// A takeover can finish an older upload and turn it into a reminder.
+    /// Keep proof of sent videos even when this upload can't carry their recipe.
+    pub(super) fn inherit_receipts(
+        &mut self,
+        related: &[Upload],
+        selected: Option<&HashSet<PathBuf>>,
+    ) {
+        let mut sent: HashSet<&PathBuf> = HashSet::new();
+        for old in related.iter().filter(|u| !u.finished()) {
+            sent.extend(&old.dreamstime_receipts);
+            if self.dreamstime_csv.is_some() || old.dreamstime_csv.is_some() {
+                sent.extend(
+                    old.files
+                        .get(DREAMSTIME)
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e.status == Status::Sent && e.dreamstime_video(DREAMSTIME))
+                        .map(|e| &e.path),
+                );
+            }
+        }
+        if sent.is_empty() {
+            return;
+        }
+        // A real entry already records the latest attempt. Only keep receipts
+        // for paths in this selection, including those taken by other agencies.
+        for entry in self.files.get(DREAMSTIME).into_iter().flatten() {
+            sent.remove(&entry.path);
+        }
+        let members = self.files.values().flatten().map(|e| &e.path);
+        for path in members.chain(selected.into_iter().flatten()) {
+            if sent.remove(path) {
+                self.dreamstime_receipts.insert(path.clone());
+            }
+        }
+    }
+}
+
 impl Plan {
     /// Videos still due after filtering, including formats sent only as originals.
     pub fn has_dreamstime_videos(&self) -> bool {
