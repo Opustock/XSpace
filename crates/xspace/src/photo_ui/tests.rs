@@ -390,6 +390,40 @@ fn confirmation_can_print_both_full_paths_without_writing() {
     assert!(!dest.exists());
 }
 
+#[test]
+fn a_dropped_photo_source_can_end_with_a_terminal_separator() {
+    let c = ctx("id_ID");
+    let (_tmp, batch) = batch();
+    let dir = batch.with_file_name("shots");
+    fs::rename(batch, &dir).unwrap();
+    for (path, ready) in [(dir.clone(), 2), (dir.join("one.jpg"), 1)] {
+        let mut w = PhotoWizard::new(&c, "");
+        w.on_paste(&c, &format!("{} ", path.display()));
+        press(&mut w, &c, KeyCode::Enter);
+        press(&mut w, &c, KeyCode::Char('2'));
+        settle(&mut w, &c);
+        assert!(matches!(w.screen, Screen::Review(_)), "{}", shown(&w, &c));
+        assert_eq!(w.source, path);
+        assert_eq!(w.plan().counts().ready, ready);
+        assert!(!dir.join("Edited-50MP").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_separator_is_not_removed_from_an_output_or_a_literal_source() {
+    let (_tmp, dir) = batch();
+    let spaced = format!("{} ", dir.display());
+    assert_eq!(single_path(&spaced, true), Some(PathBuf::from(&spaced)));
+    assert_eq!(
+        single_path(&format!("'{spaced}'"), false),
+        Some(PathBuf::from(&spaced))
+    );
+    assert_eq!(single_path(&spaced, false), Some(dir.clone()));
+    std::os::unix::fs::symlink(dir.join("missing"), &spaced).unwrap();
+    assert_eq!(single_path(&spaced, false), Some(PathBuf::from(spaced)));
+}
+
 #[cfg(unix)]
 #[test]
 fn pasted_trailing_spaces_do_not_select_a_different_folder() {
@@ -401,6 +435,8 @@ fn pasted_trailing_spaces_do_not_select_a_different_folder() {
     w.on_paste(&c, other.to_str().unwrap());
     press(&mut w, &c, KeyCode::Enter);
     assert_eq!(w.source, other);
+    let escaped = other.to_str().unwrap().replace(' ', "\\ ");
+    assert_eq!(single_path(&format!("{escaped} "), false), Some(other));
     let quoted = format!("'{}'", dir.display());
     assert_eq!(single_path(&quoted, false), Some(dir));
 }

@@ -926,7 +926,8 @@ pub fn split_paths(text: &str, windows: bool) -> Vec<String> {
     let mut current = String::new();
     let mut started = false;
     let mut quote: Option<char> = None;
-    let mut chars = text.trim().chars();
+    // Only unquoted, unescaped whitespace separates paths.
+    let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match quote {
             Some(q) if c == q => quote = None,

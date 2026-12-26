@@ -442,7 +442,7 @@ fn single_path(value: &str, new_folder: bool) -> Option<PathBuf> {
         return None;
     }
     // Interpret terminal quoting before looking for a file whose name
-    // literally includes the quotes. Never trim a literal path to fit.
+    // literally includes the quotes.
     let explicit = value.contains('"')
         || value.matches('\'').count() >= 2
         || value.starts_with("file://")
@@ -453,7 +453,8 @@ fn single_path(value: &str, new_folder: bool) -> Option<PathBuf> {
         return (!one.chars().any(char::is_control)).then(|| paths::expand_home(one));
     }
     let literal = paths::expand_home(value);
-    if literal.exists()
+    let entry = literal.symlink_metadata();
+    if entry.is_ok()
         || (new_folder
             && !parts
                 .iter()
@@ -461,6 +462,18 @@ fn single_path(value: &str, new_folder: bool) -> Option<PathBuf> {
                 .any(|s| paths::expand_home(s).is_absolute()))
     {
         return Some(literal);
+    }
+    // A terminal may append a space to a dropped path. Never redirect an
+    // existing name (even a dangling link) or a folder we might create.
+    if !new_folder
+        && literal.is_absolute()
+        && let Some(source) = value.strip_suffix(' ')
+        && entry.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let source = paths::expand_home(source);
+        if source.symlink_metadata().is_ok() {
+            return Some(source);
+        }
     }
     (parts.len() == 1).then_some(literal)
 }

@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+- `/photo` accepts a dropped JPEG or folder even when the terminal adds a space after its path.
+
 ## [0.3.0] - 2026-12-26
 
 - `/photo` and `xspace photo` prepare sRGB JPEG copies with an optional 50 MP limit, leaving originals and existing files alone.
