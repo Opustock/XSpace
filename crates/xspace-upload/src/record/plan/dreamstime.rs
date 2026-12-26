@@ -323,6 +323,8 @@ impl Plan {
                     let Some(video) = p.videos.get(&index) else {
                         return Err(MetadataError::ProfileConflict { index });
                     };
+                    // The prefix fingerprint doesn't cover the media. Even a
+                    // same-sized replacement can preserve that prefix and mtime.
                     if expected != VideoSource::new(&files[index], video)
                         || entry.size != video.size
                     {

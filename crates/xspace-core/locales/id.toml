@@ -115,7 +115,7 @@
 "upload.csv.different" = "Pilih CSV yang isinya sama dengan CSV semula."
 "upload.csv.writer" = "Lanjutkan dengan versi XSpace yang menyiapkan upload ini."
 "upload.csv.conflict" = "Lanjutkan upload yang belum selesai dengan pilihan semula: {file}"
-"upload.csv.source_changed" = "Video berubah: {file}"
+"upload.csv.source_changed" = "Video asli tidak bisa dipastikan. Periksa berkas dan media penyimpanannya: {file}"
 "upload.csv.video" = "{reason}: {file}"
 "upload.csv.video_read" = "Video tidak bisa dibaca"
 "upload.csv.invalid_mp4" = "MP4 tidak sah"

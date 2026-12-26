@@ -165,9 +165,12 @@ coast.mp4,Rocky coast,Waves break on the shore,"waves, rocky coast, sea"
   video or invalid CSV stops the whole batch, even with `--yes`. Check with `--dry-run` before sending.
 - Keep the same CSV until the videos for Dreamstime have gone through. If it moved, select the identical file
   when resuming in `/upload`. If you repeat a command after Dreamstime has received all the videos, XSpace
-  skips them and doesn't read the CSV while the upload is unfinished. If a video changes, XSpace won't
-  silently reuse its old metadata. An unfinished CSV upload prevents XSpace 0.1.1 from reading upload records in
-  the same settings folder. Finish it before switching back.
+  skips them and doesn't read the CSV while the upload is unfinished, unless you use `--all`.
+- Keep the original videos in place. Replacing a video or reconnecting a drive can change its file identity.
+  If XSpace can't verify the original, it won't reuse the metadata. Check the file and what already arrived
+  at the agency before starting over.
+- An unfinished CSV upload prevents XSpace 0.1.1 from reading upload records in the same settings folder.
+  Finish it before switching back.
 
 ### Command line
 

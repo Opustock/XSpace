@@ -115,7 +115,7 @@
 "upload.csv.different" = "Choose a CSV with the same contents as the original."
 "upload.csv.writer" = "Resume with the version of XSpace that prepared this upload."
 "upload.csv.conflict" = "Resume the unfinished upload with its original settings: {file}"
-"upload.csv.source_changed" = "The video changed: {file}"
+"upload.csv.source_changed" = "Can't verify the original video. Check the file and its drive: {file}"
 "upload.csv.video" = "{reason}: {file}"
 "upload.csv.video_read" = "Couldn't read the video"
 "upload.csv.invalid_mp4" = "Invalid MP4"

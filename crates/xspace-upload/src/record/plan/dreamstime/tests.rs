@@ -382,6 +382,55 @@ fn resume_pins_the_recipe_but_an_identical_csv_may_move() {
 }
 
 #[test]
+fn a_replacement_can_match_the_time_size_and_prefix_but_not_the_media() {
+    let (dir, records, csv) = videos();
+    drop(checked(&dir, BOTH, &csv).reserve().unwrap());
+    let old = records.unfinished().unwrap().remove(0);
+    let path = &old.files[DREAMSTIME][0].path;
+    let time = fs::metadata(path).unwrap().modified().unwrap();
+    let mut replacement = fs::read(path).unwrap();
+    *replacement.last_mut().unwrap() ^= 1;
+    fs::rename(path, dir.0.join("previous")).unwrap();
+    fs::write(path, replacement).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), time);
+    for mut plan in [
+        records.resume(&old, Mode::Remaining).unwrap(),
+        review(&dir, BOTH, Mode::All),
+    ] {
+        assert_eq!(
+            check(&mut plan, Some(&csv)),
+            Err(&MetadataError::SourceChanged { index: 0 })
+        );
+        assert!(plan.reserve().is_err());
+    }
+    assert_eq!(records.load(old.id).unwrap(), old);
+}
+
+#[test]
+fn a_different_volume_cannot_silently_inherit_a_video_recipe() {
+    let (dir, records, csv) = videos();
+    drop(checked(&dir, BOTH, &csv).reserve().unwrap());
+    let old = records.unfinished().unwrap().remove(0);
+    let mut value = serde_json::to_value(&old).unwrap();
+    let volume = &mut value["files"][DREAMSTIME][0]["video"]["identity"]["volume"];
+    *volume = (volume.as_u64().unwrap() ^ 1).into();
+    write(&records.path(old.id), &value).unwrap();
+    let updated = records.load(old.id).unwrap();
+    let mut plan = records.resume(&updated, Mode::Remaining).unwrap();
+    assert_eq!(
+        check(&mut plan, None),
+        Err(&MetadataError::SourceChanged { index: 0 })
+    );
+    assert!(plan.reserve().is_err());
+}
+
+#[test]
 fn same_size_is_not_proof_of_the_source_or_the_writer() {
     let (dir, records, csv) = videos();
     drop(checked(&dir, BOTH, &csv).reserve().unwrap());
