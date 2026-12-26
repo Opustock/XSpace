@@ -40,9 +40,15 @@ pub fn listen(stop: Arc<AtomicBool>) -> io::Result<Runtime> {
     Ok(runtime)
 }
 
+pub enum Delivery {
+    Printed,
+    Delayed,
+    Closed,
+}
+
 /// Wait for each line to reach stdout before advancing the review. If a
 /// pipe stops draining, Ctrl+C can still finish the writer and exit the CLI.
-pub fn printer(color: bool, stop: Arc<AtomicBool>) -> io::Result<impl FnMut(&Output)> {
+pub fn printer(color: bool, stop: Arc<AtomicBool>) -> io::Result<impl FnMut(&Output) -> Delivery> {
     let (send, lines) = mpsc::channel::<Output>();
     let (printed, ack) = mpsc::channel();
     thread::Builder::new()
@@ -57,19 +63,23 @@ pub fn printer(color: bool, stop: Arc<AtomicBool>) -> io::Result<impl FnMut(&Out
     let mut closed = false;
     Ok(move |batch: &Output| {
         if closed {
-            return;
+            return Delivery::Closed;
         }
         if send.send(batch.clone()).is_ok() {
+            let mut delivery = Delivery::Printed;
             loop {
                 match ack.recv_timeout(Duration::from_millis(50)) {
-                    Ok(Ok(())) => return,
-                    Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => (),
+                    Ok(Ok(())) => return delivery,
+                    Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => {
+                        delivery = Delivery::Delayed;
+                    }
                     _ => break,
                 }
             }
         }
         closed = true;
         stop.store(true, Ordering::Relaxed);
+        Delivery::Closed
     })
 }
 
@@ -97,24 +107,28 @@ fn clear_typeahead() -> io::Result<()> {
 }
 
 fn ask(
-    show: impl FnOnce(),
+    mut show: impl FnMut() -> Delivery,
     stop: &AtomicBool,
-    clear: impl FnOnce() -> io::Result<()>,
+    mut clear: impl FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
-    if stop.load(Ordering::Relaxed) {
-        return Err(io::ErrorKind::Interrupted.into());
+    // Discard input before asking, never after a promptly displayed
+    // question. If stdout stalled, ask afresh once it has drained.
+    for _ in 0..2 {
+        if stop.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        clear()?;
+        match show() {
+            Delivery::Printed if !stop.load(Ordering::Relaxed) => return Ok(()),
+            Delivery::Delayed => continue,
+            _ => return Err(io::ErrorKind::Interrupted.into()),
+        }
     }
-    // The review has drained. Discard early input before asking, not after
-    // an immediate answer could already have arrived.
     clear()?;
-    show();
-    if stop.load(Ordering::Relaxed) {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
+    Err(io::ErrorKind::TimedOut.into())
 }
 
-pub fn prompt(show: &mut dyn FnMut(), stop: &AtomicBool) -> io::Result<String> {
+pub fn prompt(show: &mut dyn FnMut() -> Delivery, stop: &AtomicBool) -> io::Result<String> {
     ask(show, stop, clear_typeahead)?;
     let reader = thread::Builder::new()
         .name("xspace-photo-prompt".into())
@@ -137,6 +151,7 @@ fn only_input_from_before_the_question_is_discarded() {
     ask(
         || {
             assert_eq!(queued.replace(Some("immediate")), None);
+            Delivery::Printed
         },
         &stop,
         || {
@@ -146,6 +161,40 @@ fn only_input_from_before_the_question_is_discarded() {
     )
     .unwrap();
     assert_eq!(queued.get(), Some("immediate"));
-    let result = ask(|| stop.store(true, Ordering::Relaxed), &stop, || Ok(()));
+    let result = ask(
+        || {
+            stop.store(true, Ordering::Relaxed);
+            Delivery::Printed
+        },
+        &stop,
+        || Ok(()),
+    );
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+}
+
+#[test]
+fn a_reply_queued_while_the_prompt_was_blocked_cannot_authorize_output() {
+    let stop = AtomicBool::new(false);
+    let reply = std::cell::Cell::new(None);
+    let mut blocked = true;
+    ask(
+        || {
+            if std::mem::take(&mut blocked) {
+                reply.set(Some("yes"));
+                Delivery::Delayed
+            } else {
+                assert_eq!(reply.get(), None);
+                reply.set(Some("no"));
+                Delivery::Printed
+            }
+        },
+        &stop,
+        || {
+            reply.set(None);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(reply.get(), Some("no"));
+    assert!(ask(|| Delivery::Delayed, &stop, || Ok(())).is_err());
 }

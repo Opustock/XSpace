@@ -63,14 +63,14 @@ pub fn run(ctx: &Ctx, request: &Request, terminal: bool, color: bool) -> u8 {
     )
 }
 
-fn run_with<L>(
+fn run_with<L, Receipt>(
     ctx: &Ctx,
     request: &Request,
     terminal: bool,
     stop: Arc<AtomicBool>,
     listen: impl FnOnce(Arc<AtomicBool>) -> io::Result<L>,
-    mut say: impl FnMut(&Output),
-    ask: impl FnOnce(&mut dyn FnMut(), &AtomicBool) -> io::Result<String>,
+    mut say: impl FnMut(&Output) -> Receipt,
+    ask: impl FnOnce(&mut dyn FnMut() -> Receipt, &AtomicBool) -> io::Result<String>,
 ) -> u8 {
     let m = &ctx.msgs;
     let Ok(_listener) = listen(stop.clone()) else {
@@ -149,7 +149,9 @@ fn run_with<L>(
         say(&vec![out(Tone::Fail, m.get("photo.worker"))]);
         return 1;
     };
-    let rc = drive(ctx, &plan, writer, say);
+    let rc = drive(ctx, &plan, writer, |lines| {
+        say(lines);
+    });
     // The writer can finish before stdout reports a broken pipe.
     rc.max(u8::from(stop.load(Ordering::Relaxed)))
 }
