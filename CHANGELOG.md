@@ -6,7 +6,7 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
-- `xspace upload --dreamstime-csv` adds metadata from a CSV to MP4s sent to Dreamstime without changing the originals.
+- `/upload` and `xspace upload --dreamstime-csv` can add metadata from a CSV to MP4s sent to Dreamstime without changing the originals.
 
 ## [0.1.1] - 2026-12-25
 

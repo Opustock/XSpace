@@ -53,6 +53,11 @@ impl Trust {
         &self.known
     }
 
+    #[cfg(any(test, feature = "test-servers"))]
+    pub(crate) fn trust_test_ca(&self, ca: &crate::testing::Ca) {
+        *self.roots.lock().unwrap() = Some(Arc::new(Tls::with_roots(ca.roots()).unwrap()));
+    }
+
     pub(crate) fn tls(&self) -> Result<Arc<Tls>, Error> {
         let mut roots = self.roots.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tls) = roots.as_ref() {
@@ -378,7 +383,7 @@ pub(crate) mod tests {
     pub(crate) fn trust(dir: &TempDir, ca: Option<&Ca>) -> Trust {
         let trust = Trust::new(dir.0.join("known_hosts"));
         if let Some(ca) = ca {
-            *trust.roots.lock().unwrap() = Some(Arc::new(Tls::with_roots(ca.roots()).unwrap()));
+            trust.trust_test_ca(ca);
         }
         trust
     }

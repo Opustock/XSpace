@@ -137,9 +137,13 @@ How XSpace keeps a batch safe:
 
 ### Dreamstime video metadata
 
-By default every agency gets the original file. With `--dreamstime-csv`, XSpace adds titles, descriptions and
-keywords to MP4s on their way to Dreamstime. It doesn't edit the source, make a second copy on disk or upload the CSV.
-Photos and videos for other agencies stay as they are.
+By default every agency gets the original file. For videos going to Dreamstime, choose **Dreamstime metadata…**
+on the Check screen in `/upload`, then **Embed metadata from CSV…**. Type, paste or drag in the CSV path and press Enter.
+**See the details** shows the matches one video at a time. After checking them, go back and choose **Send**.
+
+From the command line, use `--dreamstime-csv`. XSpace adds titles, descriptions and keywords to MP4s on their way
+to Dreamstime. It doesn't edit the source, make a second copy on disk or upload the CSV. Photos and videos for
+other agencies stay as they are.
 
 ```sh
 xspace upload batch --to dreamstime,shutterstock --dreamstime-csv videos.csv --dry-run
@@ -159,7 +163,8 @@ coast.mp4,Rocky coast,Waves break on the shore,"waves, rocky coast, sea"
 - This option supports a limited set of single-track AVC MP4s with the movie header before the media and no audio.
   It won't replace existing titles, descriptions, keywords or XMP. A missing match, duplicate name, unsupported
   video or invalid CSV stops the whole batch, even with `--yes`. Check with `--dry-run` before sending.
-- Keep the same CSV until all the videos for Dreamstime have gone through. If a video changes, XSpace won't
+- Keep the same CSV until the videos for Dreamstime have gone through. If it moved, select the identical file
+  when resuming in `/upload`. A retry for another agency doesn't need it. If a video changes, XSpace won't
   silently reuse its old metadata. An unfinished CSV upload prevents XSpace 0.1.1 from reading upload records in
   the same settings folder. Finish it before switching back.
 

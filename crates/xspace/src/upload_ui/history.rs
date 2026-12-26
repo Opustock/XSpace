@@ -125,6 +125,9 @@ impl UploadWizard {
         let dir = ctx.dir.clone();
         let sources = self.sources.clone();
         let targets = self.chosen();
+        if !targets.iter().flatten().any(|a| a.id == "dreamstime") {
+            self.csv = None;
+        }
         self.after(
             ctx,
             move || {
@@ -175,10 +178,11 @@ impl UploadWizard {
         {
             self.history[self.selected] = updated.clone();
         }
-        self.review = review_menu(ctx, send::has_work(&plan));
-        self.plan = Some(plan);
-        self.screen = Screen::Review;
-        self.notice = None;
+        if self.screen == Screen::Repeat {
+            self.screen = Screen::Targets;
+            self.plan = None;
+        }
+        self.begin_review(ctx, plan);
     }
 
     pub(super) fn actions(&mut self, ctx: &Ctx) {
@@ -256,6 +260,7 @@ impl UploadWizard {
                     KeyCode::Up => self.selected = (self.selected + n - 1) % n,
                     KeyCode::Down => self.selected = (self.selected + 1) % n,
                     KeyCode::Enter if self.selected == n - 1 => {
+                        self.csv = None;
                         self.screen = Screen::Sources;
                         self.field = Some(PathField::new(""));
                     }
@@ -361,7 +366,10 @@ impl UploadWizard {
                         },
                     ));
                 }
-                Pick::Back | Pick::Chose(2) => self.screen = Screen::Targets,
+                Pick::Back | Pick::Chose(2) => {
+                    self.plan = None;
+                    self.screen = Screen::Targets;
+                }
                 _ => (),
             },
             _ => unreachable!(),

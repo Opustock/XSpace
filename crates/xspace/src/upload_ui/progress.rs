@@ -12,6 +12,29 @@ use xspace_upload::schedule::Stop;
 
 impl UploadWizard {
     pub(super) fn send(&mut self, ctx: &Ctx) -> Step {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let Some(check) = self.plan.as_ref().unwrap().csv_recheck() else {
+            return self.start_upload(ctx);
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.start(ctx, Some(stop.clone()), move || {
+            let unchanged = !stop.load(Ordering::Relaxed) && check();
+            Box::new(move |w, ctx| {
+                if unchanged {
+                    return w.start_upload(ctx);
+                }
+                w.plan.as_mut().unwrap().invalidate_csv();
+                w.review.items[SEND].enabled = false;
+                w.review.selected = 1;
+                Step::stay()
+            })
+        })
+    }
+
+    fn start_upload(&mut self, ctx: &Ctx) -> Step {
         let plan = self.plan.as_ref().unwrap();
         let ready = match send::prepare(ctx, plan) {
             Ok(ready) => ready,

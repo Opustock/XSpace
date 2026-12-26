@@ -29,6 +29,7 @@ pub enum MetadataError {
     ReadCsv(io::ErrorKind),
     Csv(CsvError),
     CsvInBatch { index: usize },
+    CsvChanged,
     DifferentCsv,
     UnsupportedWriter,
     ProfileConflict { index: usize },
@@ -71,7 +72,7 @@ fn csv_bytes(path: &Path) -> Result<(Vec<u8>, scan::Identity), MetadataError> {
         .read_to_end(&mut bytes)
         .map_err(read)?;
     if bytes.len() as u64 != size || scan::details(&file).map_err(read)? != (size, id) {
-        return Err(MetadataError::DifferentCsv);
+        return Err(MetadataError::CsvChanged);
     }
     Ok((bytes, id))
 }
@@ -162,6 +163,13 @@ impl Plan {
                 sha256 == profile.recipe.sha256
             })
         })
+    }
+
+    /// A failed confirmation invalidates both the displayed matches and the
+    /// ability to reserve them, even if the CSV later reappears.
+    pub fn invalidate_csv(&mut self) {
+        self.clear_videos();
+        self.csv = Err(MetadataError::CsvChanged);
     }
 
     fn clear_videos(&mut self) {

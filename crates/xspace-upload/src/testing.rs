@@ -269,12 +269,24 @@ pub(crate) struct State {
     pub logins: VecDeque<u16>,
 }
 
-pub(crate) struct FtpsServer {
+pub struct FtpsServer {
     pub port: u16,
     state: Arc<Mutex<State>>,
 }
 
 impl FtpsServer {
+    /// A loopback server with its own CA, trusted only by this test's client.
+    pub async fn local(trust: &crate::check::Trust) -> Self {
+        let ca = Ca::new("XSpace test");
+        trust.trust_test_ca(&ca);
+        let (cert, key) = ca.server(None);
+        Self::start(vec![cert, ca.intermediate()], key, Behavior::default()).await
+    }
+
+    pub fn uploaded(&self, name: &str) -> Option<Vec<u8>> {
+        self.state().files.get(name).cloned()
+    }
+
     pub(crate) async fn start(
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,

@@ -9,7 +9,7 @@ use std::path::Path;
 use xspace_core::{i18n::Messages, paths};
 use xspace_upload::{
     agency,
-    metadata::{CsvError, Problem, mp4},
+    metadata::{CsvError, Metadata, Problem, mp4},
     record::{MetadataError, Plan},
 };
 
@@ -20,15 +20,22 @@ pub fn filename(path: &Path) -> String {
     escaped(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
+pub fn rows(plan: &Plan) -> impl Iterator<Item = (usize, &Metadata)> {
+    plan.previews()
+        .iter()
+        .filter(|p| p.agency.id == "dreamstime")
+        .flat_map(|p| {
+            p.send
+                .iter()
+                .filter_map(move |&i| p.metadata(i).map(|row| (i, row)))
+        })
+}
+
 pub fn summary(m: &Messages, plan: &Plan) -> Option<OutLine> {
     match plan.dreamstime_csv() {
         Ok(None) => None,
         Ok(Some((path, unused))) => {
-            let matched = plan
-                .previews()
-                .iter()
-                .map(|p| p.send.iter().filter(|&&i| p.metadata(i).is_some()).count())
-                .sum::<usize>();
+            let matched = rows(plan).count();
             Some(out(
                 Tone::Ok,
                 m.fmt(
@@ -60,6 +67,7 @@ fn explain(m: &Messages, plan: &Plan, error: &MetadataError) -> String {
         MetadataError::CsvInBatch { index } => {
             return m.fmt("upload.csv.in_batch", &[("file", &file(*index))]);
         }
+        MetadataError::CsvChanged => "upload.csv.changed",
         MetadataError::DifferentCsv => "upload.csv.different",
         MetadataError::UnsupportedWriter => "upload.csv.writer",
         MetadataError::ProfileConflict { index } => {

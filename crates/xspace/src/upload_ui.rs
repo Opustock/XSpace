@@ -6,6 +6,7 @@
 
 mod history;
 mod job;
+mod metadata;
 mod progress;
 #[cfg(test)]
 mod send_tests;
@@ -47,6 +48,9 @@ enum Screen {
     Sources,
     Targets,
     Review,
+    Metadata,
+    CsvPath,
+    Pair(usize),
     Sending,
     Stop,
     Summary,
@@ -61,10 +65,7 @@ enum Row {
     Next,
 }
 
-/// The review screen's choices, in order.
 const SEND: usize = 0;
-const DETAILS: usize = 1;
-const BACK: usize = 2;
 
 pub struct UploadWizard {
     screen: Screen,
@@ -84,6 +85,9 @@ pub struct UploadWizard {
     notice: Option<(Tone, String)>,
     grid: Option<Grid>,
     review: Menu,
+    /// The user's selection survives a failed check, never a new upload.
+    csv: Option<PathBuf>,
+    csv_menu: Menu,
     /// Reading folders or records: the box waits on it, and keys wait too.
     job: Option<job::Job>,
     /// Holds the next job back until something is sent or the sender is dropped.
@@ -110,7 +114,9 @@ impl UploadWizard {
             field: None,
             notice: None,
             grid: None,
-            review: review_menu(ctx, false),
+            review: Menu::new(Vec::new(), true),
+            csv: None,
+            csv_menu: Menu::new(Vec::new(), true),
             job: None,
             #[cfg(test)]
             gate: None,
@@ -244,6 +250,7 @@ impl UploadWizard {
             Screen::Sources => self.sources_key(ctx, key),
             Screen::Targets => self.targets_key(ctx, key),
             Screen::Review => self.review_key(ctx, key),
+            Screen::Metadata | Screen::CsvPath | Screen::Pair(_) => self.metadata_key(ctx, key),
             Screen::Sending | Screen::Stop | Screen::Summary => self.progress_key(ctx, key),
             _ => match self.history_key(ctx, key) {
                 Ok(step) => step,
@@ -258,7 +265,14 @@ impl UploadWizard {
     /// A drop or a paste adds its paths; in an open field, an empty field takes
     /// them the same way and a field being typed in takes the text.
     pub fn on_paste(&mut self, ctx: &Ctx, text: &str) -> Step {
-        if self.screen != Screen::Sources || self.job.is_some() {
+        if self.job.is_some() {
+            return Step::stay();
+        }
+        if self.screen == Screen::CsvPath {
+            self.paste_csv(ctx, text);
+            return Step::stay();
+        }
+        if self.screen != Screen::Sources {
             return Step::stay();
         }
         if let Some(field) = &mut self.field
@@ -395,27 +409,38 @@ impl UploadWizard {
     }
 
     fn review_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
+        let with_metadata = self.review.items.len() == 4;
         match self.review.on_key(key) {
-            Pick::Chose(SEND) => self.send(ctx),
-            Pick::Chose(DETAILS) => {
+            Pick::Chose(SEND) => return self.send(ctx),
+            Pick::Chose(1) if with_metadata => self.open_metadata(ctx),
+            Pick::Chose(i) if i == 1 + usize::from(with_metadata) => {
+                let plan = self.plan.as_ref().unwrap();
                 let mut lines = vec![out(Tone::Title, ctx.msgs.get("upload.title"))];
-                lines.extend(upload::report(&ctx.msgs, self.plan.as_ref().unwrap()).0);
-                Step::print(lines)
-            }
-            Pick::Chose(BACK) | Pick::Back => {
-                self.notice = None;
-                let plan = self.plan.take().unwrap();
-                if self.task.is_some() {
-                    self.screen = Screen::Summary;
-                } else if plan.original().is_some() {
-                    self.actions(ctx);
-                } else {
-                    self.screen = Screen::Targets;
+                lines.extend(upload::report(&ctx.msgs, plan).0);
+                if matches!(plan.dreamstime_csv(), Ok(Some(_))) {
+                    self.screen = Screen::Pair(0);
                 }
-                Step::stay()
+                return Step::print(lines);
             }
-            _ => Step::stay(),
+            Pick::Chose(_) | Pick::Back => {
+                self.leave_review(ctx);
+            }
+            Pick::None => (),
         }
+        Step::stay()
+    }
+
+    fn leave_review(&mut self, ctx: &Ctx) -> Plan {
+        let plan = self.plan.take().unwrap();
+        self.notice = None;
+        if self.task.is_some() {
+            self.screen = Screen::Summary;
+        } else if plan.original().is_some() {
+            self.actions(ctx);
+        } else {
+            self.screen = Screen::Targets;
+        }
+        plan
     }
 
     pub fn view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
@@ -532,8 +557,17 @@ impl UploadWizard {
             Screen::Review => {
                 body.extend(self.review_lines(ctx, s, inner));
                 body.push(Line::raw(""));
+                focus = Some((body.len() + self.review.selected) as u16);
                 body.extend(self.review.lines(s));
-                ("upload.ui.title.review", "upload.ui.keys.review")
+                let keys = if self.review.items.len() == 4 {
+                    "upload.csv.keys.review"
+                } else {
+                    "upload.ui.keys.review"
+                };
+                ("upload.ui.title.review", keys)
+            }
+            Screen::Metadata | Screen::CsvPath | Screen::Pair(_) => {
+                return self.metadata_view(ctx, s, inner);
             }
             _ => {
                 let (title, keys, line) = self.history_view(ctx, s, &mut body, inner);
@@ -613,6 +647,7 @@ impl UploadWizard {
                 lines.push(Line::styled(format!("  {line}"), s.warn));
             }
         }
+        lines.extend(self.metadata_lines(ctx, s, inner));
         if plan.has_held_files() {
             lines.push(Line::styled(m.get("upload.record.hold").to_owned(), s.warn));
         }
@@ -626,21 +661,17 @@ impl UploadWizard {
     }
 }
 
-fn review_menu(ctx: &Ctx, can_send: bool) -> Menu {
+fn review_menu(ctx: &Ctx, can_send: bool, with_metadata: bool) -> Menu {
     let m = &ctx.msgs;
     let send = Item::new(m.get("upload.ui.send"));
-    let items = vec![
-        if can_send { send } else { send.disabled() },
-        Item::new(m.get("upload.ui.details")),
-        Item::new(m.get("upload.ui.back")),
-    ];
+    let mut items = vec![if can_send { send } else { send.disabled() }];
+    if with_metadata {
+        items.push(Item::new(m.get("upload.csv.action")));
+    }
+    items.push(Item::new(m.get("upload.ui.details")));
+    items.push(Item::new(m.get("upload.ui.back")));
     let mut menu = Menu::new(items, true);
-    debug_assert_eq!(menu.items.len(), 3, "SEND, DETAILS and BACK");
-    menu.selected = if menu.items[SEND].enabled {
-        SEND
-    } else {
-        DETAILS
-    };
+    menu.selected = usize::from(!can_send);
     menu
 }
 
@@ -839,8 +870,9 @@ mod tests {
         assert!(text.contains("Dreamstime    1 file · 2.0 MB"), "{text}");
         assert!(text.contains("› 1. Send"), "{text}");
         assert!(text.contains("FTPS"), "{text}");
-        assert!(text.contains("2. See the details"), "{text}");
-        let step = w.on_key(&ctx, key(KeyCode::Char('2')));
+        assert!(text.contains("2. Dreamstime metadata"), "{text}");
+        assert!(text.contains("3. See the details"), "{text}");
+        let step = w.on_key(&ctx, key(KeyCode::Char('3')));
         let printed: Vec<_> = step.print.iter().map(|l| l.text.clone()).collect();
         assert!(
             printed.contains(&"under 4 MP".to_string())
@@ -1091,7 +1123,7 @@ mod tests {
         files.iter().map(status).collect()
     }
 
-    fn record(t: &TempDir) -> (PathBuf, serde_json::Value) {
+    pub(super) fn record(t: &TempDir) -> (PathBuf, serde_json::Value) {
         let path = std::fs::read_dir(paths::uploads_dir(&t.0))
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -1408,7 +1440,7 @@ mod tests {
         w.check_new(&ctx);
         let (shown, height) = drawn(w.view(&ctx, &s, 80));
         assert!(shown.contains("Adobe Stock (not tried yet)"), "{shown}");
-        assert!(shown.contains("↑↓ or 1–3 pick"), "{shown}");
+        assert!(shown.contains("↑↓ or 1–4 pick"), "{shown}");
         assert!(height <= 24, "{height}");
     }
 }

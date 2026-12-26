@@ -522,6 +522,62 @@ fn retry_reviews_only_this_runs_failures_without_resending_successes() {
 }
 
 #[test]
+fn a_retry_for_another_agency_does_not_need_the_finished_dreamstime_csv() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    let ctx = context(&t, server.port, "en_US");
+    let original = xspace_upload::testing::mp4();
+    let video = t.write("batch/clip.mp4", &original);
+    let csv = t.write(
+        "rows.csv",
+        b"Filename,Title,Description,Keywords\nclip.mp4,Sunrise,Clear sky,light",
+    );
+    let mut plan = Plan::new(
+        Some(&t.0),
+        &[Source {
+            path: video,
+            subfolders: false,
+        }],
+        &[vec![find("dreamstime").unwrap(), find("adobe").unwrap()]],
+        Mode::Remaining,
+    )
+    .unwrap();
+    plan.check_metadata(Some(&csv), &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    drop(plan.reserve().unwrap());
+    let (path, mut record) = tests::record(&t);
+    record["files"]["dreamstime"][0]["status"] = "sent".into();
+    paths::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    fs::remove_file(csv).unwrap();
+    server.state().files.insert("clip.mp4".into(), vec![0]);
+    let mut w = UploadWizard::new(&ctx, "");
+    w.on_key(&ctx, key(KeyCode::Enter));
+    for _ in 0..2 {
+        w.on_key(&ctx, key(KeyCode::Char('1')));
+        let shown = screen(&w, &ctx);
+        assert_eq!(w.screen, Screen::Review, "{shown}");
+        assert!(
+            w.review.items[SEND].enabled && w.review.items.len() == 3,
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("CSV") && !shown.contains("rows.csv"),
+            "{shown}"
+        );
+        w.on_key(&ctx, key(KeyCode::Enter));
+        wait(&mut w, &ctx);
+        assert_eq!(w.screen, Screen::Summary);
+        if !w.task.as_ref().unwrap().batch.success() {
+            server.state().files.remove("clip.mp4");
+        }
+    }
+    assert!(w.task.as_ref().unwrap().batch.success());
+    assert_eq!(server.state().files["clip.mp4"], original);
+    assert_eq!(server.state().whole, ["clip.mp4"]);
+    assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+}
+
+#[test]
 fn ctrl_c_and_escape_offer_choices_and_cleanup_outlives_the_stop_key() {
     let (runtime, server) = local(SftpBehavior {
         stall_after: Some(1),
@@ -682,6 +738,94 @@ fn preview_cancel_invalid_source_and_missing_account_do_not_open_passwords() {
         assert_eq!(upload::run(&ctx, &req, false, |_| (), no_prompt), 2);
     }
     assert!(!paths::uploads_dir(&t.0).exists());
+}
+
+#[test]
+fn both_interfaces_send_originals_by_default_and_only_embed_after_confirmation() {
+    use xspace_upload::{
+        metadata::{match_csv, mp4},
+        testing::FtpsServer,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let bytes = xspace_upload::testing::mp4();
+    let sheet = b"Filename,Title,Description,Keywords\nclip.mp4,Coast,Ocean waves,beach;water";
+    let row = match_csv(sheet, &["clip.mp4"]).unwrap().videos.remove(0);
+    let mut media = bytes.as_slice();
+    let mut tagged = mp4::prepare(&mut media, bytes.len() as u64, &row)
+        .unwrap()
+        .bytes;
+    tagged.extend_from_slice(media);
+    for (shell, embed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let t = TempDir::new();
+        let source = t.write("batch/clip.mp4", &bytes);
+        let csv = t.write("rows.csv", sheet);
+        let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
+        let server = runtime.block_on(FtpsServer::local(&ctx.trust().unwrap()));
+        accounts::save(
+            &mut ctx,
+            find("dreamstime").unwrap(),
+            USER,
+            PASSWORD,
+            &format!("127.0.0.1:{}", server.port),
+            false,
+        )
+        .unwrap();
+        let remote = "/video/clip.mp4";
+        if shell {
+            let mut w = review(&ctx, &t);
+            if embed {
+                for code in [KeyCode::Char('2'), KeyCode::Char('2')] {
+                    w.on_key(&ctx, key(code));
+                }
+                w.on_paste(&ctx, csv.to_str().unwrap());
+                w.on_key(&ctx, key(KeyCode::Enter));
+                assert!(screen(&w, &ctx).contains("1 MP4 matched"));
+            }
+            assert!(server.uploaded(remote).is_none());
+            assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+            w.on_key(&ctx, key(KeyCode::Char('1')));
+            wait(&mut w, &ctx);
+            assert!(
+                w.task.as_ref().unwrap().batch.success(),
+                "{}",
+                screen(&w, &ctx)
+            );
+        } else {
+            let req = upload::Request {
+                dreamstime_csv: embed.then_some(csv),
+                to: vec!["dreamstime".into()],
+                yes: true,
+                ..request(&t)
+            };
+            assert_eq!(upload::run(&ctx, &req, false, |_| (), || unreachable!()), 0);
+        }
+        let expected = if embed { &tagged } else { &bytes };
+        assert_eq!(server.uploaded(remote).as_ref(), Some(expected));
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        let logged = logs(&t);
+        for value in [
+            "clip.mp4",
+            "rows.csv",
+            "Coast",
+            "Ocean waves",
+            "beach",
+            "sha256",
+        ] {
+            assert!(!logged.contains(value));
+        }
+        for event in ["upload_start", "upload_file", "upload_end"] {
+            let data: serde_json::Value = logged
+                .lines()
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                .find(|v| v["event"] == event)
+                .unwrap();
+            assert_eq!(data["bytes"], expected.len());
+        }
+    }
 }
 
 #[test]
