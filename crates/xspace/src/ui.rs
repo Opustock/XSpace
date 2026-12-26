@@ -858,7 +858,9 @@ pub fn suggest(typed: &str, limit: usize) -> Vec<String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            if name.starts_with('.') && !prefix.starts_with('.') {
+            if name.chars().any(char::is_control)
+                || (name.starts_with('.') && !prefix.starts_with('.'))
+            {
                 return None;
             }
             if !name.to_lowercase().starts_with(&lower) {

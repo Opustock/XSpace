@@ -12,6 +12,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "cli/photo.rs"]
+mod photo;
+
 struct TempDir(PathBuf);
 
 impl TempDir {

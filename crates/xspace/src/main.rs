@@ -10,6 +10,8 @@ mod commands;
 mod context;
 mod dialog;
 mod output;
+mod photo;
+mod photo_ui;
 mod reasons;
 mod settings_ui;
 mod shell;
@@ -56,6 +58,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<AccountsAction>,
     },
+    #[command(about = cli_help("cmd.photo"))]
+    Photo(photo::Request),
     /// Send files to one or more agencies, or preview the upload
     Upload {
         /// Folders or files to send
@@ -64,7 +68,7 @@ enum Command {
         /// Agencies, separated by commas: adobe, dreamstime, shutterstock, vecteezy
         #[arg(long, required = true, value_delimiter = ',', value_name = "AGENCY")]
         to: Vec<String>,
-        #[arg(long, value_name = "CSV", help = i18n::catalog(i18n::Lang::En)["upload.csv.help"].clone())]
+        #[arg(long, value_name = "CSV", help = cli_help("upload.csv.help"))]
         dreamstime_csv: Option<PathBuf>,
         /// Include the files in subfolders
         #[arg(long)]
@@ -105,6 +109,32 @@ enum AccountsAction {
     },
 }
 
+// Clap builds help before resolving the language saved in the config.
+fn cli_help(key: &str) -> String {
+    static EN: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| i18n::catalog(i18n::Lang::En));
+    EN[key].clone()
+}
+
+// Keep one listener for the entire job. On Windows an unhandled Ctrl+C
+// ends the process even while a file is being published or cleaned up.
+#[cfg(unix)]
+fn interrupts() -> std::io::Result<tokio::signal::unix::Signal> {
+    use tokio::signal::unix::{SignalKind, signal};
+    signal(SignalKind::interrupt())
+}
+
+#[cfg(windows)]
+fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
+    tokio::signal::windows::ctrl_c()
+}
+
+fn read_answer() -> std::io::Result<String> {
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(answer)
+}
+
 fn parse_lang(value: &str) -> Result<LanguageSetting, String> {
     LanguageSetting::parse(value).ok_or_else(|| "choose auto, en or id".to_string())
 }
@@ -120,6 +150,7 @@ fn main() -> ExitCode {
         Some(Command::Doctor) => "doctor",
         Some(Command::Settings { .. }) => "settings",
         Some(Command::Upload { .. }) => "upload",
+        Some(Command::Photo(_)) => "photo",
         Some(Command::Accounts { .. }) => "accounts",
     };
     ctx.log.event(
@@ -168,6 +199,12 @@ fn main() -> ExitCode {
             output::print(&out, color);
             rc
         }
+        Some(Command::Photo(request)) => photo::run(
+            &ctx,
+            &request,
+            stdout_is_terminal && std::io::stdin().is_terminal(),
+            color,
+        ),
         Some(Command::Upload {
             sources,
             to,
@@ -192,11 +229,7 @@ fn main() -> ExitCode {
                 &request,
                 terminal,
                 |lines| output::print(lines, color),
-                || {
-                    let mut answer = String::new();
-                    std::io::stdin().read_line(&mut answer)?;
-                    Ok(answer)
-                },
+                read_answer,
             )
         }
         None if stdout_is_terminal && std::io::stdin().is_terminal() => {

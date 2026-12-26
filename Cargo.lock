@@ -4177,11 +4177,15 @@ name = "xspace"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "jpeg-encoder",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
  "tokio",
+ "windows-sys 0.61.2",
  "xspace-core",
+ "xspace-photo",
  "xspace-upload",
 ]
 

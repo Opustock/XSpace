@@ -45,7 +45,7 @@ use crate::{
 /// The input box: one line of input between two borders.
 const BOX_HEIGHT: u16 = 3;
 /// The most commands the list shows at once.
-const LIST_ROWS: usize = 7;
+const LIST_ROWS: usize = 8;
 /// How long a first Ctrl+C on an empty line waits for the second.
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const PROMPT: &str = "› ";
@@ -193,7 +193,7 @@ impl State {
                 // While the list is open, Enter runs the command picked in it.
                 let line = match list.get(self.selected(list.len())) {
                     Some((name, _)) => (*name).to_string(),
-                    None => self.input.text().trim().to_string(),
+                    None => self.input.text().trim_start().to_string(),
                 };
                 self.input.take();
                 self.edited();
@@ -496,6 +496,7 @@ mod tests {
     #[test]
     fn slash_lists_every_command_and_typing_narrows_it() {
         assert_eq!(names(&typed("/")).len(), COMMANDS.len());
+        assert_eq!(names(&typed("/p")), ["/photo"]);
         assert_eq!(names(&typed("/d")), ["/doctor"]);
         assert_eq!(names(&typed("/D")), ["/doctor"]);
         assert!(names(&typed("/settings language")).is_empty());
@@ -505,7 +506,7 @@ mod tests {
     #[test]
     fn enter_runs_the_command_picked_in_the_list() {
         let mut s = typed("/");
-        for _ in 0..4 {
+        for _ in COMMANDS.iter().take_while(|(name, _)| *name != "/doctor") {
             s.on_key(key(KeyCode::Down));
         }
         assert_eq!(s.on_key(key(KeyCode::Enter)), Action::Run("/doctor".into()));

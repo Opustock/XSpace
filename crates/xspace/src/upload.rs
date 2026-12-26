@@ -137,26 +137,13 @@ pub fn run(
         return 1;
     };
     runtime.block_on(async {
-        let interrupts = interrupts().map(|mut on| {
+        let interrupts = crate::interrupts().map(|mut on| {
             async move || {
                 on.recv().await;
             }
         });
         transmit(ctx, ready, plan, say, interrupts).await
     })
-}
-
-/// One listener for the whole upload. On Windows a Ctrl+C that nobody listens
-/// for ends the process, even while it removes partial files.
-#[cfg(unix)]
-fn interrupts() -> std::io::Result<tokio::signal::unix::Signal> {
-    use tokio::signal::unix::{SignalKind, signal};
-    signal(SignalKind::interrupt())
-}
-
-#[cfg(windows)]
-fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
-    tokio::signal::windows::ctrl_c()
 }
 
 /// The first interrupt lets the files in progress finish, the second cuts them.

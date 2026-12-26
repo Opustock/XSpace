@@ -97,12 +97,16 @@ pub fn color_enabled(is_terminal: bool) -> bool {
 }
 
 pub fn print(output: &Output, color: bool) {
+    let _ = try_print(output, color);
+}
+
+pub fn try_print(output: &Output, color: bool) -> std::io::Result<()> {
     let mut text = String::new();
     for line in output {
         text.push_str(&if color { line.to_ansi() } else { line.plain() });
         text.push('\n');
     }
     let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(text.as_bytes());
-    let _ = stdout.flush();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
 }

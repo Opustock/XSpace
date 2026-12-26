@@ -28,6 +28,7 @@ use crate::{
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "cmd.help"),
     ("/upload", "cmd.upload"),
+    ("/photo", "cmd.photo"),
     ("/accounts", "cmd.accounts"),
     ("/settings", "cmd.settings"),
     ("/doctor", "cmd.doctor"),
@@ -56,13 +57,13 @@ pub enum Outcome {
 pub enum Open {
     Accounts,
     Settings,
-    /// With the text that followed `/upload`, which may hold paths.
+    Photo(String),
     Upload(String),
 }
 
 /// Runs a line typed in the shell.
 pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
-    let line = line.trim();
+    let line = line.trim_start();
     if line.is_empty() {
         return Outcome::Show(Vec::new());
     }
@@ -72,10 +73,10 @@ pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
     let mut parts = rest.split_whitespace();
     let name = parts.next().unwrap_or("").to_ascii_lowercase();
     let args: Vec<String> = parts.map(str::to_string).collect();
-    // A path can hold several spaces in a row, so `/upload` takes the rest as typed.
+    // Paths can hold several spaces in a row. Keep the rest as typed.
     let rest_of_line = rest
         .split_once(char::is_whitespace)
-        .map_or("", |(_, r)| r.trim());
+        .map_or("", |(_, r)| r.trim_start());
     let known = COMMANDS.iter().any(|(n, _)| n[1..] == name) || name == "quit" || name.is_empty();
     // Only a known command's name is logged: anything else typed could be a path or a name.
     ctx.log.event(
@@ -88,7 +89,8 @@ pub fn run_line(ctx: &mut Ctx, line: &str) -> Outcome {
         "doctor" => Outcome::Show(doctor(ctx, true).0),
         "settings" if args.is_empty() => Outcome::Open(Open::Settings),
         "settings" => Outcome::Show(settings(ctx, &args).0),
-        "upload" => Outcome::Open(Open::Upload(rest_of_line.to_string())),
+        "photo" => Outcome::Open(Open::Photo(rest_of_line.to_string())),
+        "upload" => Outcome::Open(Open::Upload(rest_of_line.trim_end().to_string())),
         "accounts" => Outcome::Open(Open::Accounts),
         "exit" | "quit" => Outcome::Exit,
         _ => Outcome::Show(vec![out(
@@ -139,6 +141,7 @@ pub fn needs_terminal(ctx: &Ctx) -> Output {
         out(Tone::Plain, "  xspace doctor"),
         out(Tone::Plain, "  xspace settings"),
         out(Tone::Plain, "  xspace accounts"),
+        out(Tone::Plain, "  xspace photo <folder> --dry-run"),
         out(
             Tone::Plain,
             "  xspace upload <folder> --to <agency> --dry-run",
@@ -517,6 +520,18 @@ mod tests {
         assert!(text(&o).contains("/nope"));
         assert!(matches!(run_line(&mut c, "/exit"), Outcome::Exit));
         assert!(matches!(run_line(&mut c, "/QUIT"), Outcome::Exit));
+    }
+
+    #[test]
+    fn photo_keeps_the_path_as_typed() {
+        let mut c = Ctx::new(None, Some("en".into()), None);
+        let Outcome::Open(open) = run_line(&mut c, "/photo ~/New  photos ") else {
+            panic!()
+        };
+        assert_eq!(open, Open::Photo("~/New  photos ".into()));
+        assert!(
+            matches!(run_line(&mut c, "/photo"), Outcome::Open(Open::Photo(text)) if text.is_empty())
+        );
     }
 
     #[test]

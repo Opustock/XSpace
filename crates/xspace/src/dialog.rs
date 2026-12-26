@@ -10,6 +10,7 @@ use crate::{
     accounts_ui::AccountsPanel,
     commands::Open,
     context::Ctx,
+    photo_ui::PhotoWizard,
     settings_ui::SettingsPanel,
     ui::{Step, Styles, View},
     upload_ui::UploadWizard,
@@ -18,6 +19,7 @@ use crate::{
 pub enum Dialog {
     Accounts(AccountsPanel),
     Settings(SettingsPanel),
+    Photo(Box<PhotoWizard>),
     Upload(Box<UploadWizard>),
 }
 
@@ -26,6 +28,7 @@ impl Dialog {
         match open {
             Open::Accounts => Dialog::Accounts(AccountsPanel::new(ctx)),
             Open::Settings => Dialog::Settings(SettingsPanel::new(ctx)),
+            Open::Photo(text) => Dialog::Photo(Box::new(PhotoWizard::new(ctx, &text))),
             Open::Upload(text) => Dialog::Upload(Box::new(UploadWizard::new(ctx, &text))),
         }
     }
@@ -33,8 +36,13 @@ impl Dialog {
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> Step {
         // Ctrl+C leaves any dialog, as Esc does from its first screen. What a
         // dialog waits on is stopped first, as Esc stops it, so it's told. An
-        // upload being sent or its records being read are never left behind.
+        // upload, a record operation or a photo writer must finish first.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            if let Dialog::Photo(wizard) = self
+                && wizard.writing()
+            {
+                return wizard.on_key(ctx, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
             if let Dialog::Upload(wizard) = self
                 && wizard.keeps_open()
             {
@@ -51,6 +59,7 @@ impl Dialog {
         match self {
             Dialog::Accounts(panel) => panel.on_key(ctx, key),
             Dialog::Settings(panel) => panel.on_key(ctx, key),
+            Dialog::Photo(wizard) => wizard.on_key(ctx, key),
             Dialog::Upload(wizard) => wizard.on_key(ctx, key),
         }
     }
@@ -60,6 +69,7 @@ impl Dialog {
     pub fn busy(&self) -> bool {
         match self {
             Dialog::Accounts(panel) => panel.busy(),
+            Dialog::Photo(wizard) => wizard.busy(),
             Dialog::Upload(wizard) => wizard.busy(),
             Dialog::Settings(_) => false,
         }
@@ -68,6 +78,7 @@ impl Dialog {
     pub fn tick(&mut self, ctx: &Ctx) -> Step {
         match self {
             Dialog::Accounts(panel) => panel.tick(ctx),
+            Dialog::Photo(wizard) => wizard.tick(ctx),
             Dialog::Upload(wizard) => wizard.tick(ctx),
             Dialog::Settings(_) => Step::stay(),
         }
@@ -77,6 +88,7 @@ impl Dialog {
         match self {
             Dialog::Accounts(panel) => panel.on_paste(text),
             Dialog::Settings(_) => Step::stay(),
+            Dialog::Photo(wizard) => wizard.on_paste(ctx, text),
             Dialog::Upload(wizard) => wizard.on_paste(ctx, text),
         }
     }
@@ -85,6 +97,7 @@ impl Dialog {
         match self {
             Dialog::Accounts(panel) => panel.view(ctx, s, cols),
             Dialog::Settings(panel) => panel.view(ctx, s),
+            Dialog::Photo(wizard) => wizard.view(ctx, s, cols),
             Dialog::Upload(wizard) => wizard.view(ctx, s, cols),
         }
     }
