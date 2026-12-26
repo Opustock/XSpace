@@ -5,8 +5,8 @@
 use super::*;
 use crate::{
     agency::find,
-    check::tests::trust,
-    metadata::mp4::tests::source,
+    check::tests::{target, trust},
+    metadata::mp4::fixture::source,
     record::tests::{batch, review},
     scan::tests::TempDir,
 };
@@ -212,18 +212,8 @@ fn growth_past_the_agency_limit_blocks_the_batch() {
     use crate::agency::Size;
     let (dir, records, csv) = videos();
     // A sparse last sample brings the source exactly to the limit.
-    let mut bytes = source();
     let limit = 1u32 << 30;
-    let extra = limit - bytes.len() as u32;
-    for (tag, offset, old) in [(b"stsz", 32isize, 5), (b"mdat", -4, 23)] {
-        let at = bytes
-            .windows(4)
-            .position(|w| w == tag)
-            .unwrap()
-            .checked_add_signed(offset)
-            .unwrap();
-        bytes[at..at + 4].copy_from_slice(&(old + extra).to_be_bytes());
-    }
+    let bytes = mp4::fixture::extended_header(limit);
     let path = dir.write("batch/a.mp4", &bytes);
     File::options()
         .write(true)
@@ -254,15 +244,25 @@ fn confirmation_rechecks_the_csv_even_when_its_length_is_unchanged() {
 }
 
 #[test]
-fn the_original_only_sender_rejects_a_csv_reservation() {
-    let (dir, _, csv) = videos();
-    let reserved = checked(&dir, BOTH, &csv).reserve().unwrap();
-    let result = reserved.start(
-        Arc::new(trust(&dir, None)),
-        BTreeMap::new(),
-        Options::default(),
-    );
-    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Unsupported);
+fn the_sender_rejects_a_missing_misrouted_or_oversized_recipe() {
+    for change in 0..3 {
+        let (dir, _, csv) = videos();
+        let mut reserved = checked(&dir, BOTH, &csv).reserve().unwrap();
+        let mut video = reserved.previews[0].videos.remove(&0).unwrap();
+        if change == 1 {
+            reserved.previews[1].videos.insert(0, video);
+            reserved.previews.remove(0);
+        } else if change == 2 {
+            video.size = (1 << 30) + 1;
+            reserved.previews[0].videos.insert(0, video);
+        }
+        let targets = BOTH
+            .iter()
+            .map(|&id| (id, target(find(id).unwrap().protocol, 0)))
+            .collect();
+        let result = reserved.start(Arc::new(trust(&dir, None)), targets, Options::default());
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+    }
 }
 
 // The 0.1.1 reader rejects extra upload fields, not extra entry fields.

@@ -441,10 +441,6 @@ impl Reserved {
         mut targets: BTreeMap<&str, Target>,
         options: Options,
     ) -> io::Result<Running> {
-        // A source-only sender must never receive a plan for a rewritten MP4.
-        if self.previews.iter().any(|p| !p.videos.is_empty()) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
         let mut destinations = Vec::new();
         for preview in self.previews.into_iter().filter(|p| !p.send.is_empty()) {
             let target = targets.remove(preview.agency.id).ok_or_else(invalid)?;
@@ -461,6 +457,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn with_csv(&self) -> bool {
+        self.upload.lock().unwrap().dreamstime_csv.is_some()
+    }
+
     pub(crate) fn checkpoint(&self, agency: &str, path: &Path, status: Status) -> io::Result<()> {
         let mut upload = self.upload.lock().map_err(|_| invalid())?;
         let mut next = upload.clone();

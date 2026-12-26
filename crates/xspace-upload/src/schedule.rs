@@ -29,9 +29,10 @@ use tokio::{
 };
 
 use crate::{
+    agency::{DREAMSTIME, Kind},
     check::{self, Open, Target, Trust},
     ftps,
-    preview::{self, AgencyPreview},
+    preview::{self, AgencyPreview, Video},
     record::{Session, Status},
     scan::File,
     sftp,
@@ -125,6 +126,8 @@ pub enum State {
         after: Duration,
     },
     Done {
+        /// Expected bytes at this agency, including any added metadata.
+        size: u64,
         outcome: Outcome,
         took: Duration,
         /// The slow-transfer rule would have restarted an attempt, whether
@@ -327,7 +330,10 @@ pub(crate) fn start_recorded(
     options: Options,
     session: Option<Session>,
 ) -> io::Result<Running> {
-    if !(1..=MAX_CONNECTIONS).contains(&options.connections) || !valid(&files, &destinations) {
+    let with_csv = session.as_ref().is_some_and(Session::with_csv);
+    if !(1..=MAX_CONNECTIONS).contains(&options.connections)
+        || !valid(&files, &destinations, with_csv)
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let reservation = Reservation::take(&destinations)?;
@@ -351,16 +357,24 @@ pub(crate) fn start_recorded(
             runtime.block_on(async move {
                 let mut agencies = JoinSet::new();
                 for destination in destinations {
-                    let mut todo = destination.preview.send;
-                    if todo.is_empty() {
+                    let mut preview = destination.preview;
+                    if preview.send.is_empty() {
                         continue;
                     }
+                    let mut todo = Vec::with_capacity(preview.send.len());
+                    for index in std::mem::take(&mut preview.send) {
+                        todo.push(Delivery {
+                            index,
+                            size: preview.size(&files, index),
+                            video: preview.videos.remove(&index).map(Arc::new),
+                        });
+                    }
                     // Pop from the end, largest first, then by name.
-                    todo.sort_by_key(|&i| (files[i].size, Reverse(&files[i].name)));
+                    todo.sort_by_key(|d| (d.size, Reverse(&files[d.index].name)));
                     let job = Arc::new(Job {
                         trust: trust.clone(),
                         files: files.clone(),
-                        agency: destination.preview.agency,
+                        agency: preview.agency,
                         target: destination.target,
                         options,
                         send: send.clone(),
@@ -389,7 +403,7 @@ pub(crate) fn start_recorded(
 
 /// A stale or mismatched plan must not turn into two writers (or a delete)
 /// for one remote name. Recheck before opening any connections.
-fn valid(files: &[File], destinations: &[Destination]) -> bool {
+fn valid(files: &[File], destinations: &[Destination], with_csv: bool) -> bool {
     let mut agencies = HashSet::new();
     destinations.iter().all(|d| {
         let agency = d.preview.agency;
@@ -403,15 +417,26 @@ fn valid(files: &[File], destinations: &[Destination]) -> bool {
                 let Some(name) = file.name.as_deref() else {
                     return false;
                 };
+                // A missing recipe must never turn a reviewed MP4 into an original.
+                let rewrite = with_csv && agency.id == DREAMSTIME && file.kind == Some(Kind::Video);
+                let video = d.preview.videos.get(&i);
                 file.path.file_name().and_then(|n| n.to_str()) == Some(name)
-                    && preview::check(file, &agency.rules).is_ok()
+                    && rewrite == video.is_some()
+                    && video.is_none_or(|v| file.ext == ".mp4" && v.size > file.size)
+                    && preview::check_size(file, &agency.rules, d.preview.size(files, i)).is_ok()
                     && names.insert(name.to_lowercase())
             })
     })
 }
 
+struct Delivery {
+    index: usize,
+    size: u64,
+    video: Option<Arc<Video>>,
+}
+
 struct Queue {
-    todo: Vec<usize>,
+    todo: Vec<Delivery>,
     reference: Reference,
     /// Files that failed in a row, not counting those about the file itself.
     failures: u8,
@@ -551,12 +576,12 @@ impl Job {
             };
         }
         while stop.borrow().is_none() {
-            let Some(index) = self.queue.lock().unwrap().todo.pop() else {
+            let Some(delivery) = self.queue.lock().unwrap().todo.pop() else {
                 break;
             };
             let mut item = Item {
                 job: &self,
-                index,
+                delivery,
                 attempt: 1,
                 cause: "",
                 trickled: AtomicBool::new(false),
@@ -583,6 +608,7 @@ impl Job {
             let failing = stop.borrow().is_none() && self.tally(&outcome);
             item.checkpoint(Status::from(&outcome)).await;
             item.report(State::Done {
+                size: item.delivery.size,
                 outcome,
                 took: started.elapsed(),
                 trickled: item.trickled.load(Relaxed),
@@ -609,7 +635,7 @@ impl Job {
 
 struct Item<'a> {
     job: &'a Job,
-    index: usize,
+    delivery: Delivery,
     attempt: u8,
     /// Why the previous attempt failed.
     cause: &'static str,
@@ -620,7 +646,7 @@ impl Item<'_> {
     fn report(&self, state: State) {
         self.job.emit(Event::File {
             agency: self.job.agency.id,
-            index: self.index,
+            index: self.delivery.index,
             attempt: self.attempt,
             state,
         });
@@ -632,7 +658,7 @@ impl Item<'_> {
         };
         let writer = recorder.clone();
         let agency = self.job.agency.id;
-        let path = self.job.files[self.index].path.clone();
+        let path = self.job.files[self.delivery.index].path.clone();
         let result =
             tokio::task::spawn_blocking(move || writer.session.checkpoint(agency, &path, status))
                 .await

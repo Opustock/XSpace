@@ -263,7 +263,6 @@ pub(super) fn progress(m: &Messages, batch: &send::Batch, s: &Styles, inner: usi
             .min_by_key(|(_, f)| f.bps)
         {
             let name = batch.files[i]
-                .0
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy();

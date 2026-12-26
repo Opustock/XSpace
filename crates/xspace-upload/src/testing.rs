@@ -50,6 +50,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
+pub use crate::metadata::mp4::fixture::source as mp4;
 use crate::tls;
 
 pub const USER: &str = "contributor";
@@ -188,6 +189,8 @@ pub(crate) struct Behavior {
     pub faults: Option<usize>,
     /// Answers a cut transfer with 421 instead of 426.
     pub busy_on_cut: bool,
+    /// Keep the final reply pending after the file has been published.
+    pub final_pause: Option<Duration>,
     /// Lose the control connection in place of a 226.
     pub lose_final: bool,
     /// Move finished files out of the upload folder immediately.
@@ -232,6 +235,7 @@ impl Default for Behavior {
             abort_pause: None,
             faults: None,
             busy_on_cut: false,
+            final_pause: None,
             lose_final: false,
             move_files: false,
             ignore_delete: None,
@@ -471,8 +475,13 @@ impl Session {
         }
         let mut file = Vec::new();
         let mut buf = vec![0u8; 16 * 1024];
+        let cut = self.behavior.cut_after.filter(|_| faulty);
         let whole = loop {
-            match data.read(&mut buf).await {
+            let limit = cut.map_or(buf.len(), |end| buf.len().min(end - file.len()));
+            if limit == 0 {
+                break false;
+            }
+            match data.read(&mut buf[..limit]).await {
                 Ok(0) => break true,
                 Ok(n) => file.extend_from_slice(&buf[..n]),
                 // Like most servers, it doesn't insist on TLS's close_notify:
@@ -483,9 +492,6 @@ impl Session {
             if self.behavior.hang_up_after.is_some_and(|n| file.len() >= n) {
                 self.keep(name, file, false);
                 return Ok(None);
-            }
-            if faulty && self.behavior.cut_after.is_some_and(|n| file.len() >= n) {
-                break false;
             }
             if faulty && let Some(pause) = self.behavior.read_pause {
                 tokio::time::sleep(pause).await;
@@ -501,6 +507,9 @@ impl Session {
         self.keep(name, file, whole);
         if whole && self.behavior.move_files {
             self.state().files.remove(name);
+        }
+        if whole && let Some(pause) = self.behavior.final_pause {
+            tokio::time::sleep(pause).await;
         }
         if whole && self.behavior.lose_final {
             return Ok(None);

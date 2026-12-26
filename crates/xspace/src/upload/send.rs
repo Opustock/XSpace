@@ -244,7 +244,7 @@ impl Row {
 
 pub struct Batch {
     pub rows: Vec<Row>,
-    pub files: Vec<(PathBuf, u64)>,
+    pub files: Vec<PathBuf>,
     pub retry: HashSet<(&'static str, PathBuf)>,
     pub problems: Output,
     pub stop: Option<Stop>,
@@ -280,12 +280,7 @@ impl Batch {
             .collect();
         Self {
             rows,
-            files: plan
-                .scan()
-                .files
-                .iter()
-                .map(|f| (f.path.clone(), f.size))
-                .collect(),
+            files: plan.scan().files.iter().map(|f| f.path.clone()).collect(),
             retry: HashSet::new(),
             problems: Vec::new(),
             stop: None,
@@ -372,7 +367,7 @@ impl Batch {
                     .iter_mut()
                     .find(|r| r.agency.id == agency)
                     .unwrap();
-                let (path, size) = &self.files[index];
+                let path = &self.files[index];
                 match state {
                     State::Started => {
                         row.active.insert(index, Live::default());
@@ -392,6 +387,7 @@ impl Batch {
                         );
                     }
                     State::Done {
+                        size,
                         outcome,
                         took,
                         trickled,
@@ -415,7 +411,7 @@ impl Batch {
                                     fields.push(("resumed", json!(reuse)));
                                 }
                                 fields.push(("by_size", json!(by_size)));
-                                fields.push(("bps", json!(rate(*size, took))));
+                                fields.push(("bps", json!(rate(size, took))));
                                 (Tone::Ok, "sent", m.get("upload.send.sent").to_owned())
                             }
                             Outcome::Failed(error) => {

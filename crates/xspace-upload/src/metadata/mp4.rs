@@ -212,5 +212,7 @@ pub fn prepare(source: &mut impl Read, size: u64, row: &Metadata) -> Result<Pref
     })
 }
 
+#[cfg(any(test, feature = "test-servers"))]
+pub(crate) mod fixture;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

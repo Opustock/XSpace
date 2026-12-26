@@ -19,14 +19,12 @@ use serde::{Deserialize, Serialize};
 use xspace_core::{paths, time::now_ms};
 
 use crate::{
-    agency::{self, Agency},
+    agency::{self, Agency, DREAMSTIME},
     scan::{self, Scan, Source},
 };
 
 pub(crate) use plan::Session;
 pub use plan::{MetadataError, Mode, Notes, Plan, Reserved, RunId};
-
-const DREAMSTIME: &str = "dreamstime";
 
 const RETENTION_MS: i64 = 30 * 86_400_000;
 

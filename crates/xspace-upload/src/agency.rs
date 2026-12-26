@@ -178,6 +178,8 @@ impl Agency {
 
 const JPEG: &[&str] = &[".jpg", ".jpeg"];
 
+pub(crate) const DREAMSTIME: &str = "dreamstime";
+
 /// Every agency, in alphabetical order.
 pub const AGENCIES: &[Agency] = &[
     Agency {
@@ -215,7 +217,7 @@ pub const AGENCIES: &[Agency] = &[
         },
     },
     Agency {
-        id: "dreamstime",
+        id: DREAMSTIME,
         name: "Dreamstime",
         protocol: Protocol::Ftps,
         host: "upload.dreamstime.com",

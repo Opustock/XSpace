@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
+mod dreamstime;
+
 use std::fs;
 
 use tokio::time::{advance, timeout};
@@ -294,7 +296,7 @@ async fn a_bad_login_blocks_only_its_agency_and_is_not_retried() {
 fn refuse_two_writers_or_a_mismatched_preview() {
     let batch = Batch::new(&[("one/a.mp4", 1), ("two/A.mp4", 2)]);
     let dest = || batch.dest("adobe", 22);
-    let ok = |ds: Vec<Destination>| valid(&batch.files, &ds);
+    let ok = |ds: Vec<Destination>| valid(&batch.files, &ds, false);
     assert!(ok(vec![dest()]));
     assert!(!ok(vec![dest(), dest()]));
     assert!(Reservation::take(&[dest(), batch.dest("vecteezy", 22)]).is_err());
@@ -309,7 +311,7 @@ fn refuse_two_writers_or_a_mismatched_preview() {
     assert!(!ok(vec![mismatch]));
     let mut files = batch.files.to_vec();
     files[0].name = Some("../a.mp4".into());
-    assert!(!valid(&files, &[dest()]));
+    assert!(!valid(&files, &[dest()], false));
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
 use std::{
+    io::{self, Cursor},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -12,6 +13,7 @@ use std::{
 
 use tokio::{
     fs,
+    io::{AsyncReadExt, Chain},
     time::{Instant, MissedTickBehavior, interval, sleep, timeout},
 };
 
@@ -19,7 +21,11 @@ use super::{
     ATTEMPTS, Event, Failure, File, Held, Item, Job, Open, Outcome, Signal, State, Stop, backoff,
     pace::Window, stopping,
 };
-use crate::{agency::Protocol, check::Error, ftps, net::Reached, sftp};
+use crate::{
+    agency::Protocol, check::Error, ftps, metadata::mp4, net::Reached, preview::Video, scan, sftp,
+};
+
+type Body = Chain<Cursor<Vec<u8>>, fs::File>;
 
 const TICK: Duration = Duration::from_millis(250);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -89,7 +95,7 @@ impl Open {
     async fn store(
         &mut self,
         name: &str,
-        body: fs::File,
+        body: Body,
         size: u64,
         bytes: &AtomicU64,
     ) -> Result<Option<bool>, Error> {
@@ -134,9 +140,42 @@ async fn source(file: &File) -> Result<fs::File, Failure> {
     Ok(body)
 }
 
+/// Build at most one prefix per active worker. The same handle must supply
+/// the media, including EOF: a length-limited reader would hide a growing file.
+async fn body(file: &File, video: Option<&Arc<Video>>) -> Result<Body, Failure> {
+    let input = source(file).await?;
+    let Some(video) = video else {
+        return Ok(Cursor::new(Vec::new()).chain(input));
+    };
+    let mut input = input.into_std().await;
+    let video = Arc::clone(video);
+    let (size, identity) = (file.size, file.identity);
+    tokio::task::spawn_blocking(move || {
+        let prefix = mp4::prepare(&mut input, size, &video.row).map_err(|error| match error {
+            mp4::Error::Read(kind) => Failure::Source(kind.into()),
+            _ => Failure::Changed,
+        })?;
+        let (len, id) = scan::details(&input).map_err(Failure::Source)?;
+        if len != size
+            || Some(id) != identity
+            || prefix.source_sha256 != video.source_sha256
+            || prefix.size != video.size
+        {
+            return Err(Failure::Changed);
+        }
+        Ok(Cursor::new(prefix.bytes).chain(fs::File::from_std(input)))
+    })
+    .await
+    .map_err(|e| Failure::Source(io::Error::other(e)))?
+}
+
 impl Item<'_> {
-    async fn prepare(&self, open: &mut Option<Open>, name: &str) -> Result<fs::File, Failure> {
-        let body = source(&self.job.files[self.index]).await?;
+    async fn prepare(&self, open: &mut Option<Open>, name: &str) -> Result<Body, Failure> {
+        let body = body(
+            &self.job.files[self.delivery.index],
+            self.delivery.video.as_ref(),
+        )
+        .await?;
         if matches!(open, Some(Open::Sftp(c)) if !c.usable()) {
             *open = None;
         }
@@ -159,7 +198,7 @@ impl Item<'_> {
             Ok(seen @ Some(_)) if self.attempt > 1 => {
                 let held = Held {
                     cause: self.cause,
-                    found: found(seen, self.job.files[self.index].size),
+                    found: found(seen, self.delivery.size),
                 };
                 Err(Failure::Cleanup(held, None))
             }
@@ -172,7 +211,8 @@ impl Item<'_> {
     }
 
     pub(super) async fn transfer(&self, open: &mut Option<Open>, stop: &mut Signal) -> Outcome {
-        let file = &self.job.files[self.index];
+        let file = &self.job.files[self.delivery.index];
+        let size = self.delivery.size;
         let leaf = file.name.as_deref().unwrap();
         let name = match self.job.agency.folder(file.kind) {
             // Relative to the login folder, which needn't be the SFTP root.
@@ -198,7 +238,7 @@ impl Item<'_> {
                 .lock()
                 .unwrap()
                 .reference
-                .sent(file.size, started.elapsed());
+                .sent(size, started.elapsed());
             return outcome;
         }
         let sent = bytes.into_inner();
@@ -220,10 +260,10 @@ impl Item<'_> {
         // A stop after the last progress report is not a lost final reply:
         // the client might not even have sent CLOSE. Never claim success.
         let lost = lost_reply(&outcome);
-        let uncertain = lost || (sent == file.size && matches!(outcome, Outcome::Stopped));
+        let uncertain = lost || (sent == size && matches!(outcome, Outcome::Stopped));
         // Even an immediate stop must wait for cleanup, but not indefinitely.
         let repair = async {
-            if sent < file.size
+            if sent < size
                 && interrupted(&outcome)
                 && let Open::Ftps(client) = &mut old
             {
@@ -233,7 +273,7 @@ impl Item<'_> {
                     .map_err(|e| Arc::new(Error::Ftps(e)))?;
             }
             drop(old);
-            self.recover(open, &name, file.size, uncertain).await
+            self.recover(open, &name, size, uncertain).await
         };
         let mut held = Held {
             cause: match &outcome {
@@ -246,12 +286,12 @@ impl Item<'_> {
             Err(_) => return Outcome::Failed(Failure::Cleanup(held, None)),
             Ok(Err(e)) => return Outcome::Failed(Failure::Cleanup(held, Some(e))),
             Ok(Ok((remote, seen))) => {
-                held.found = found(seen, file.size);
+                held.found = found(seen, size);
                 remote
             }
         };
         match remote {
-            Remote::Whole if sent == file.size && lost => Outcome::Sent {
+            Remote::Whole if sent == size && lost => Outcome::Sent {
                 resumed: None,
                 by_size: true,
             },
@@ -270,11 +310,11 @@ impl Item<'_> {
         &self,
         client: &mut Open,
         name: &str,
-        body: fs::File,
+        body: Body,
         bytes: &AtomicU64,
         stop: &mut Signal,
     ) -> Outcome {
-        let size = self.job.files[self.index].size;
+        let size = self.delivery.size;
         let store = client.store(name, body, size, bytes);
         tokio::pin!(store);
         let mut tick = interval(TICK);

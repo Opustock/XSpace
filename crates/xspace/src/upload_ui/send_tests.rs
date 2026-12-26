@@ -453,6 +453,7 @@ fn a_late_stop_does_not_change_a_fully_confirmed_result() {
     let ctx = context(&t, 1, "en_US");
     let mut batch = sample(&t, "adobe");
     let state = State::Done {
+        size: 2_000_000,
         outcome: Outcome::Sent {
             resumed: None,
             by_size: false,
@@ -844,6 +845,7 @@ fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
         file(
             2,
             State::Done {
+                size: 2_000_000,
                 outcome: Outcome::Sent {
                     resumed: Some(true),
                     by_size: false,
@@ -879,6 +881,97 @@ fn progress_is_absolute_retries_reset_it_and_only_codes_reach_the_log() {
 }
 
 #[test]
+fn totals_and_logs_follow_each_agencys_wire_length_not_the_scan() {
+    let t = TempDir::new();
+    let ctx = context(&t, 1, "en_US");
+    let clip = xspace_upload::testing::mp4();
+    let path = t.write("batch/clip.mp4", &clip);
+    let csv = t.write(
+        "input.csv",
+        b"Filename,Title,Description,Keywords\nclip.mp4,Clear skies,Blue clouds,summer",
+    );
+    let mut plan = Plan::new(
+        None,
+        &[Source {
+            path,
+            subfolders: false,
+        }],
+        &[vec![find("dreamstime").unwrap(), find("adobe").unwrap()]],
+        Mode::Remaining,
+    )
+    .unwrap();
+    plan.check_metadata(Some(&csv), &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    let wire = plan.previews()[0].bytes;
+    let original = clip.len() as u64;
+    assert!(wire > original);
+    for failed in [false, true] {
+        let mut batch = send::Batch::new(&plan);
+        for (i, agency, size) in [(0, "dreamstime", wire), (1, "adobe", original)] {
+            let outcome = if failed {
+                Outcome::Failed(Failure::Changed)
+            } else {
+                Outcome::Sent {
+                    resumed: None,
+                    by_size: false,
+                }
+            };
+            let state = State::Done {
+                size,
+                outcome,
+                took: Duration::from_secs(1),
+                trickled: false,
+            };
+            batch.event(
+                &ctx,
+                Event::File {
+                    agency,
+                    index: 0,
+                    attempt: 1,
+                    state,
+                },
+                false,
+                &mut Vec::new(),
+            );
+            let row = &batch.rows[i];
+            assert_eq!(row.bytes, size);
+            assert_eq!(row.sent_bytes, if failed { 0 } else { size });
+            assert_eq!(row.failed_bytes, if failed { size } else { 0 });
+        }
+        batch.event(&ctx, Event::Finished, false, &mut Vec::new());
+        assert_eq!(batch.success(), !failed);
+    }
+    let log = logs(&t);
+    for private in [
+        "input.csv",
+        "clip.mp4",
+        "Clear skies",
+        "Blue clouds",
+        "summer",
+    ] {
+        assert!(!log.contains(private));
+    }
+    let events: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (agency, size) in [("dreamstime", wire), ("adobe", original)] {
+        let files: Vec<_> = events
+            .iter()
+            .filter(|v| v["event"] == "upload_file" && v["agency"] == agency)
+            .collect();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|v| v["bytes"] == size));
+        assert!(files.iter().any(|v| v["bps"] == size));
+        assert!(
+            events
+                .iter()
+                .any(|v| v["event"] == "upload_end" && v["agency"] == agency && v["bytes"] == size)
+        );
+    }
+}
+
+#[test]
 fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
     let t = TempDir::new();
     let ctx = context(&t, 1, "en_US");
@@ -889,6 +982,7 @@ fn an_unconfirmed_or_unclean_transfer_is_never_a_retry_choice() {
     for error in [Failure::Unconfirmed(held), Failure::Cleanup(held, None)] {
         let mut batch = sample(&t, "adobe");
         let state = State::Done {
+            size: 2_000_000,
             outcome: Outcome::Failed(error),
             took: Duration::ZERO,
             trickled: false,
