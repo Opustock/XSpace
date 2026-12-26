@@ -189,12 +189,14 @@ impl Plan {
             notes: BTreeMap::new(),
             csv: Ok(None),
         };
-        for p in &mut plan.previews {
+        for p in &plan.previews {
             let note = plan.notes.entry(p.agency.id).or_default();
             if let Some(records) = &plan.records {
                 note.busy = records.agency_busy(p.agency)?;
             }
-            if !note.busy {
+            // A busy agency won't send anything, but a takeover at another
+            // agency can still finish the owner of its Dreamstime receipts.
+            if !note.busy || p.agency.id == DREAMSTIME {
                 plan.selected.insert(
                     p.agency.id,
                     p.send
@@ -210,18 +212,19 @@ impl Plan {
     }
 
     fn overlap(&self, uploads: Vec<Upload>) -> Vec<Upload> {
+        // Progress in another window must not invalidate an unrelated review.
+        let active = |id: &str| self.selected.get(id).filter(|_| !self.notes[id].busy);
         uploads
             .into_iter()
             .filter(|u| {
                 self.original.as_ref().is_some_and(|old| old.id == u.id)
-                    || self.selected.get(DREAMSTIME).is_some_and(|paths| {
+                    || active(DREAMSTIME).is_some_and(|paths| {
                         u.dreamstime_receipts
                             .iter()
                             .any(|path| paths.contains(path))
                     })
                     || u.files.iter().any(|(id, entries)| {
-                        self.selected
-                            .get(id.as_str())
+                        active(id)
                             .is_some_and(|paths| entries.iter().any(|e| paths.contains(&e.path)))
                     })
             })

@@ -692,6 +692,58 @@ fn taking_over_only_originals_does_not_forget_an_earlier_dreamstime_delivery() {
 }
 
 #[test]
+fn progress_at_busy_dreamstime_does_not_block_an_unrelated_reservation() {
+    let (dir, _, csv) = videos();
+    let active = checked(&dir, &[DREAMSTIME], &csv).reserve().unwrap();
+    let mut other = review(&dir, BOTH, Mode::Remaining);
+    check(&mut other, Some(&csv)).unwrap();
+    assert!(other.notes(find(DREAMSTIME).unwrap()).busy);
+    active
+        .session
+        .checkpoint(DREAMSTIME, &dir.0.join("batch/a.mp4"), Status::Sent)
+        .unwrap();
+    drop(other.reserve().unwrap());
+}
+
+#[test]
+fn a_busy_mixed_takeover_keeps_videos_only_selected_for_dreamstime() {
+    let (dir, records, csv) = videos();
+    let other = dir.write("other.csv", CSV.replace("Red", "Tan").as_bytes());
+    dir.write("batch/c.mp4", &source());
+    sent_video(&dir, "a.mp4", Some(&csv));
+    let ds = find(DREAMSTIME).unwrap();
+    let ss = find("shutterstock").unwrap();
+    let sources = ["a.mp4", "b.mp4", "c.mp4"].map(|name| Source {
+        path: dir.0.join("batch").join(name),
+        subfolders: false,
+    });
+    let targets = [vec![ds, ss], vec![ds, ss], vec![ds]];
+    let mut second =
+        Plan::new(Some(&dir.0), &sources[1..], &targets[1..], Mode::Remaining).unwrap();
+    check(&mut second, Some(&other)).unwrap();
+    let reserved = second.reserve().unwrap();
+    for source in &sources[1..] {
+        reserved
+            .session
+            .checkpoint(DREAMSTIME, &source.path, Status::Sent)
+            .unwrap();
+    }
+    drop(reserved);
+    let again = || Plan::new(Some(&dir.0), &sources, &targets, Mode::Remaining).unwrap();
+    let lock = records.lock_agency(ds).unwrap();
+    for _ in 0..2 {
+        let plan = again();
+        assert!(plan.notes(ds).busy);
+        assert_eq!(plan.previews()[1].send, [0, 1]);
+        drop(plan.reserve().unwrap());
+    }
+    drop(lock);
+    let plan = again();
+    assert!(plan.previews()[0].send.is_empty());
+    assert_eq!(plan.notes(ds).sent, 3);
+}
+
+#[test]
 fn an_earlier_receipt_never_overrides_a_new_attempt_or_a_hold() {
     let (dir, records, csv) = videos();
     sent_video(&dir, "a.mp4", Some(&csv));
