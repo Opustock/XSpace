@@ -38,6 +38,24 @@ impl Source {
         fs::open(path).is_ok_and(|(_, stamp)| stamp == self.stamp)
     }
 
+    /// Encoding can take much longer than reading the source. Check the
+    /// reviewed header again just before the result becomes visible.
+    pub fn verify(&self, path: &Path) -> Result<(), Problem> {
+        let (mut file, stamp) = fs::open(path).map_err(|_| Problem::SourceChanged)?;
+        if stamp != self.stamp {
+            return Err(Problem::SourceChanged);
+        }
+        let mut bytes = vec![0; self.header_len];
+        file.read_exact(&mut bytes)
+            .map_err(|_| Problem::SourceChanged)?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.digest
+            || fs::stamp(&file).ok() != Some(stamp)
+        {
+            return Err(Problem::SourceChanged);
+        }
+        Ok(())
+    }
+
     pub fn read(&self, path: &Path) -> Result<Vec<u8>, Problem> {
         let (file, stamp) = fs::open(path).map_err(|_| Problem::SourceChanged)?;
         if stamp != self.stamp {

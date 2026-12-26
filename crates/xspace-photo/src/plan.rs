@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! A read-only photo review. Only entries that were ready at review time
-//! can be processed. Neither a new source nor a removed output joins the batch.
+//! Only entries that were ready at review time can be processed. Neither
+//! a new source nor a removed output joins the batch.
 
 mod fs;
 mod source;
+mod write;
+
+pub use write::{Event, Outcome, Report, Stop};
 
 use std::{
     collections::HashMap,
@@ -42,6 +45,9 @@ pub enum Problem {
     NotReady,
     SourceChanged,
     OutputChanged,
+    Storage(io::ErrorKind),
+    Verification,
+    Cleanup(io::ErrorKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,17 +200,22 @@ impl Plan {
     pub fn prepare(&self, index: usize) -> Result<Vec<u8>, Problem> {
         let entry = self.entries.get(index).ok_or(Problem::NotReady)?;
         let source = entry.source.as_ref().ok_or(Problem::NotReady)?;
+        self.check_output(&entry.name)?;
+        let result = self.render(source, &entry.name)?;
+        self.check_output(&entry.name)?;
+        Ok(result)
+    }
+
+    fn render(&self, source: &Source, name: &OsStr) -> Result<Vec<u8>, Problem> {
         if !self.input.current() {
             return Err(Problem::SourceChanged);
         }
-        self.check_output(&entry.name)?;
-        let path = self.input.path.join(&entry.name);
+        let path = self.input.path.join(name);
         let data = source.read(&path)?;
         let result = crate::prepare(&data, self.size).map_err(Problem::Image)?;
         if !self.input.current() || !source.current(&path) {
             return Err(Problem::SourceChanged);
         }
-        self.check_output(&entry.name)?;
         Ok(result)
     }
 
@@ -259,6 +270,13 @@ fn reject_conflicts(entries: &mut [Entry]) {
             entries[i].source = None;
             continue;
         };
+        // A colon in a Windows path can name an alternate data stream.
+        #[cfg(windows)]
+        if name.contains(':') {
+            entries[i].status = Status::Rejected(Problem::InvalidName);
+            entries[i].source = None;
+            continue;
+        }
         let key: String = name.nfd().flat_map(char::to_uppercase).nfc().collect();
         if let Some(previous) = seen.insert(key, i) {
             for n in [previous, i] {

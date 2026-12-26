@@ -11,7 +11,7 @@ use moxcms::ColorProfile;
 
 const COLORS: [[u8; 3]; 4] = [[202, 45, 31], [37, 178, 35], [29, 38, 215], [205, 190, 17]];
 
-fn sample(progressive: bool, segments: &[(u8, &[u8])]) -> Vec<u8> {
+pub(crate) fn sample(progressive: bool, segments: &[(u8, &[u8])]) -> Vec<u8> {
     let mut data = Vec::new();
     let mut enc = Encoder::new(&mut data, 100);
     enc.set_sampling_factor(SamplingFactor::R_4_4_4);

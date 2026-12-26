@@ -10,7 +10,7 @@ mod header;
 mod pixels;
 mod plan;
 
-pub use plan::{Counts, Entry, Plan, PlanError, Problem, Status};
+pub use plan::{Counts, Entry, Event, Outcome, Plan, PlanError, Problem, Report, Status, Stop};
 
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};

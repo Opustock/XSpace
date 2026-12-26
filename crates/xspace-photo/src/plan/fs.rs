@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! Read-only file and directory identities for a photo review.
+//! File and directory identities shared by review and publication.
+
+mod output;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+pub(super) use output::Destination;
 
 use std::{
     fs::{self, File, Metadata},
@@ -124,7 +132,7 @@ fn directory_id(path: &Path) -> io::Result<Id> {
 
 /// If the destination does not exist yet, remember its nearest existing
 /// ancestor. A new directory at the same path needs a new review too.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Directory {
     pub path: PathBuf,
     anchor: Id,
