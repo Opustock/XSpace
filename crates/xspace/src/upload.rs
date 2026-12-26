@@ -184,9 +184,9 @@ pub(crate) async fn transmit(
     }
     let mut task = match ready.start(ctx, plan) {
         Ok(task) => task,
-        Err(why) => {
+        Err((why, rc)) => {
             say(&vec![out(Tone::Fail, why)]);
-            return 1;
+            return rc;
         }
     };
     while !task.batch.done() {

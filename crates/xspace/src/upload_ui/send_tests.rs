@@ -174,13 +174,8 @@ fn changing_an_account_while_confirming_cannot_redirect_or_start_a_transfer() {
         c.accounts.get_mut("adobe").unwrap().port = Some(2)
     })
     .unwrap();
-    assert!(
-        ready
-            .start(&ctx, plan)
-            .err()
-            .unwrap()
-            .contains("account changed")
-    );
+    let (why, _) = ready.start(&ctx, plan).err().unwrap();
+    assert!(why.contains("account changed"));
     ctx.store = Box::new(NoRead);
     let req = upload::Request {
         yes: true,
@@ -954,6 +949,55 @@ fn a_csv_error_or_an_edit_during_confirmation_never_reads_a_password() {
     req.dry_run = false;
     assert_eq!(upload::run(&ctx, &req, false, |_| (), || unreachable!()), 2);
     assert!(!paths::uploads_dir(&t.0).exists());
+}
+
+#[tokio::test]
+async fn a_csv_change_after_password_lookup_is_still_an_input_error() {
+    let t = TempDir::new();
+    let mut ctx = Ctx::new(Some(t.0.clone()), Some("en_US".into()), None);
+    let server = xspace_upload::testing::FtpsServer::local(&ctx.trust().unwrap()).await;
+    let ds = find("dreamstime").unwrap();
+    accounts::save(
+        &mut ctx,
+        ds,
+        USER,
+        PASSWORD,
+        &format!("127.0.0.1:{}", server.port),
+        false,
+    )
+    .unwrap();
+    let video = t.write("batch/clip.mp4", &xspace_upload::testing::mp4());
+    let csv = t.write(
+        "rows.csv",
+        b"Filename,Title,Description,Keywords\nclip.mp4,Coast,Ocean waves,water",
+    );
+    let mut plan = Plan::new(
+        Some(&t.0),
+        &[Source {
+            path: video,
+            subfolders: false,
+        }],
+        &[vec![ds]],
+        Mode::Remaining,
+    )
+    .unwrap();
+    plan.check_metadata(Some(&csv), &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    fs::remove_file(csv).unwrap();
+    let mut printed = String::new();
+    let rc = upload::transmit(
+        &ctx,
+        ready,
+        plan,
+        |lines| printed.push_str(&lines[0].text),
+        Ok(async || std::future::pending().await),
+    )
+    .await;
+    assert!(printed.contains("CSV changed"), "{printed}");
+    assert_eq!(rc, 2);
+    assert!(!paths::uploads_dir(&t.0).exists());
+    assert!(server.uploaded("/video/clip.mp4").is_none());
 }
 
 #[test]

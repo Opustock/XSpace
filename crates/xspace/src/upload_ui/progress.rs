@@ -47,7 +47,7 @@ impl UploadWizard {
                 self.notice = None;
                 self.screen = Screen::Sending;
             }
-            Err(why) => {
+            Err((why, _)) => {
                 let mut lines = vec![out(Tone::Fail, why)];
                 // A changed reservation needs a new review, never an automatic retry.
                 if self.task.is_some() {

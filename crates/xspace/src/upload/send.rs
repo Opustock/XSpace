@@ -119,19 +119,19 @@ pub fn prepare(ctx: &Ctx, plan: &Plan) -> Result<Ready, (Output, u8)> {
 }
 
 impl Ready {
-    pub fn start(self, ctx: &Ctx, plan: Plan) -> Result<Task, String> {
+    pub fn start(self, ctx: &Ctx, plan: Plan) -> Result<Task, (String, u8)> {
         // A credential store prompt may have been open for a while.
         let batch = Batch::new(&plan);
-        check_accounts(ctx, batch.destinations())?;
+        check_accounts(ctx, batch.destinations()).map_err(|why| (why, 1))?;
         let with_csv = matches!(plan.dreamstime_csv(), Ok(Some(_)));
         let reserved = plan.reserve().map_err(|e| {
             if with_csv && e.kind() == std::io::ErrorKind::InvalidInput {
-                ctx.msgs.get("upload.csv.changed").to_owned()
+                (ctx.msgs.get("upload.csv.changed").to_owned(), 2)
             } else {
-                record_error(&ctx.msgs, &e).to_owned()
+                (record_error(&ctx.msgs, &e).to_owned(), 1)
             }
         })?;
-        self.launch(ctx, batch, reserved)
+        self.launch(ctx, batch, reserved).map_err(|why| (why, 1))
     }
 
     pub(crate) fn launch(
