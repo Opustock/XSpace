@@ -5,6 +5,7 @@
 //! Optional video metadata for Dreamstime. A CSV name is a lookup key, never a path to open.
 
 mod csv;
+pub mod mp4;
 
 use std::collections::HashMap;
 
@@ -18,12 +19,20 @@ const HEADERS: [&str; 4] = ["Filename", "Title", "Description", "Keywords"];
 pub struct Metadata {
     /// First physical line of the record, starting at 1.
     pub line: usize,
-    pub title: String,
-    pub description: String,
+    title: String,
+    description: String,
     keywords: String,
 }
 
 impl Metadata {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
     /// Each phrase is a separate XMP subject. QuickTime takes the joined text instead.
     pub fn keywords(&self) -> impl Iterator<Item = &str> {
         self.keywords.split(", ")
