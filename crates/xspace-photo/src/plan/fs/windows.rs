@@ -175,14 +175,17 @@ fn a_dangling_directory_link_cannot_redirect_creation() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let missing = root.join("missing");
+    let link = root.join("out");
     let mut parent = Handle::open(&root).unwrap();
-    if let Err(e) = std::os::windows::fs::symlink_dir(&missing, root.join("out")) {
+    if let Err(e) = std::os::windows::fs::symlink_dir(&missing, &link) {
         assert_eq!(e.raw_os_error(), Some(1314)); // No symlink privilege.
         return;
     }
+    // read_link can omit the verbatim prefix returned by canonicalize.
+    let before = std::fs::read_link(&link).unwrap();
     assert!(parent.create_child(OsStr::new("out")).is_err());
     assert!(!missing.exists());
-    assert_eq!(std::fs::read_link(root.join("out")).unwrap(), missing);
+    assert_eq!(std::fs::read_link(&link).unwrap(), before);
 }
 
 fn discard(file: &File) -> io::Result<()> {
