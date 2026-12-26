@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub(super) struct Header {
+    pub len: usize,
     pub frame: Dimensions,
     pub orientation: u8,
     pub transform: Option<color::Transform>,
@@ -89,38 +90,69 @@ fn frame(data: &[u8]) -> Result<Dimensions, Error> {
     Ok(size)
 }
 
+fn payload<'a>(bytes: &mut &'a [u8]) -> Result<Option<&'a [u8]>, Error> {
+    let Some((length, rest)) = bytes.split_first_chunk::<2>() else {
+        return Ok(None);
+    };
+    let len = usize::from(u16::from_be_bytes(*length))
+        .checked_sub(2)
+        .ok_or(InvalidJpeg)?;
+    let Some((data, next)) = rest.split_at_checked(len) else {
+        return Ok(None);
+    };
+    *bytes = next;
+    Ok(Some(data))
+}
+
+fn scan_header(data: &[u8]) -> Result<(), Error> {
+    if !matches!(data.first(), Some(1..=3)) || data.len() != 4 + 2 * usize::from(data[0]) {
+        return Err(InvalidJpeg);
+    }
+    Ok(())
+}
+
 pub(super) fn read(jpeg: &[u8]) -> Result<Header, Error> {
+    inspect(jpeg)?.ok_or(InvalidJpeg)
+}
+
+/// None means the next chunk may complete the header. Never request the
+/// rest of the image just to distinguish a short read from a bad marker.
+pub(super) fn inspect(jpeg: &[u8]) -> Result<Option<Header>, Error> {
     if jpeg.len() > MAX_FILE_BYTES {
         return Err(TooLarge);
     }
+    if jpeg.len() < 2 {
+        return Ok(None);
+    }
     let prefix = &jpeg[..jpeg.len().min(MAX_HEADER_BYTES)];
+    let incomplete = || {
+        if prefix.len() == MAX_HEADER_BYTES {
+            Err(TooLarge)
+        } else {
+            Ok(None)
+        }
+    };
     let mut bytes = prefix.strip_prefix(&[0xff, 0xd8]).ok_or(InvalidJpeg)?;
     let mut dimensions = None;
     let mut exif = None;
     let mut profile = Profile::default();
     loop {
-        bytes = bytes.strip_prefix(&[0xff]).ok_or(InvalidJpeg)?;
-        while let Some(rest) = bytes.strip_prefix(&[0xff]) {
-            bytes = rest;
+        if bytes.is_empty() {
+            return incomplete();
         }
-        let [marker, hi, lo, rest @ ..] = bytes else {
+        if bytes[0] != 0xff {
             return Err(InvalidJpeg);
-        };
-        let len = usize::from(u16::from_be_bytes([*hi, *lo]))
-            .checked_sub(2)
-            .ok_or(InvalidJpeg)?;
-        if prefix.len() - rest.len() + len > MAX_HEADER_BYTES {
-            return Err(TooLarge);
         }
-        let (data, next) = rest.split_at_checked(len).ok_or(InvalidJpeg)?;
-        bytes = next;
-        match *marker {
+        let Some((&marker, rest)) = skip_fill(bytes).split_first() else {
+            return incomplete();
+        };
+        bytes = rest;
+        let Some(data) = payload(&mut bytes)? else {
+            return incomplete();
+        };
+        match marker {
             0xda => {
-                if !matches!(data.first(), Some(1..=3))
-                    || data.len() != 4 + 2 * usize::from(data[0])
-                {
-                    return Err(InvalidJpeg);
-                }
+                scan_header(data)?;
                 break;
             }
             0xc0 | 0xc2 if dimensions.is_none() => dimensions = Some(frame(data)?),
@@ -140,13 +172,59 @@ pub(super) fn read(jpeg: &[u8]) -> Result<Header, Error> {
     let frame = dimensions.ok_or(InvalidJpeg)?;
     let exif = exif.unwrap_or_default();
     let transform = profile.transform()?;
-    if transform.is_none() && exif.color_space.is_some_and(|space| space != 1) {
+    if !color::agrees_with_exif(exif.color_space, transform.as_ref()) {
         return Err(ColorProfile);
     }
-    Ok(Header {
+    Ok(Some(Header {
+        len: prefix.len() - bytes.len(),
         frame,
         orientation: exif.orientation.unwrap_or(1),
         assumed_srgb: transform.is_none() && exif.color_space.is_none(),
         transform,
-    })
+    }))
+}
+
+/// A decoder may stop at the first EOI or accept metadata between scans.
+/// Reject additional images and anything that could change the preview.
+pub(super) fn check_scans(mut bytes: &[u8]) -> Result<(), Error> {
+    let mut scans = 1;
+    let mut in_scan = true;
+    let mut data = false;
+    loop {
+        let next = bytes.iter().position(|&b| b == 0xff).ok_or(InvalidJpeg)?;
+        if next != 0 && !in_scan {
+            return Err(InvalidJpeg);
+        }
+        data |= next != 0;
+        let (&marker, rest) = skip_fill(&bytes[next..]).split_first().ok_or(InvalidJpeg)?;
+        bytes = rest;
+        match marker {
+            0 if in_scan => data = true,
+            0xd0..=0xd7 if in_scan => {}
+            _ if in_scan && !data => return Err(InvalidJpeg),
+            0xd9 if bytes.is_empty() && in_scan => return Ok(()),
+            0xda => {
+                scans += 1;
+                if scans > crate::MAX_SCANS {
+                    return Err(TooLarge);
+                }
+                scan_header(payload(&mut bytes)?.ok_or(InvalidJpeg)?)?;
+                in_scan = true;
+                data = false;
+            }
+            0xc4 | 0xdb | 0xdd | 0xfe => {
+                payload(&mut bytes)?.ok_or(InvalidJpeg)?;
+                in_scan = false;
+            }
+            0xe0..=0xef => return Err(UnsupportedJpeg),
+            _ => return Err(InvalidJpeg),
+        }
+    }
+}
+
+fn skip_fill(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_prefix(&[0xff]) {
+        bytes = rest;
+    }
+    bytes
 }

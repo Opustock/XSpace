@@ -20,6 +20,7 @@ pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SIDE: u16 = 16_384;
 const MAX_PIXELS: u64 = 72_000_000;
+const MAX_SCANS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -82,15 +83,13 @@ pub fn preview(jpeg: &[u8], size: Size) -> Result<Preview, Error> {
 pub fn prepare(jpeg: &[u8], size: Size) -> Result<Vec<u8>, Error> {
     let header = header::read(jpeg)?;
     let plan = header.preview(size);
-    if !jpeg.ends_with(&[0xff, 0xd9]) {
-        return Err(Error::InvalidJpeg);
-    }
+    header::check_scans(&jpeg[header.len..])?;
     let options = DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(MAX_SIDE.into())
         .set_max_height(MAX_SIDE.into())
         .jpeg_set_max_metadata_size(MAX_HEADER_BYTES)
-        .jpeg_set_max_scans(64)
+        .jpeg_set_max_scans(MAX_SCANS)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     decoder.decode_headers().map_err(|_| Error::InvalidJpeg)?;

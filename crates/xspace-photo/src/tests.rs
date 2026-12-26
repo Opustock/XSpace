@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
+mod limits;
+
 use super::*;
 use Size::{Max50Mp, Original};
 use moxcms::ColorProfile;

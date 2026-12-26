@@ -69,6 +69,21 @@ pub(super) fn transform(icc: &[u8]) -> Result<Transform, Error> {
         .map_err(|_| invalid)
 }
 
+/// EXIF 1 declares sRGB. Check the transform rather than trusting an ICC
+/// description string. Allow a rounding step on each channel.
+pub(super) fn agrees_with_exif(space: Option<u16>, transform: Option<&Transform>) -> bool {
+    match (space, transform) {
+        (None, _) | (Some(1), None) | (Some(0xffff), Some(_)) => true,
+        (Some(1), Some(transform)) => [32, 96, 160, 224].into_iter().all(|v| {
+            let colors = [v, v, v, v, 64, 64, 64, v, 64, 64, 64, v];
+            let mut out = [0; 12];
+            transform.transform(&colors, &mut out).is_ok()
+                && out.iter().zip(colors).all(|(a, b)| a.abs_diff(b) <= 1)
+        }),
+        _ => false,
+    }
+}
+
 pub(super) fn convert(rgb: &mut [u8], transform: &Transform) -> Result<(), Error> {
     let mut scratch = [0; 3 * 4096];
     for chunk in rgb.chunks_mut(scratch.len()) {
