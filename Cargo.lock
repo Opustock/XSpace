@@ -4174,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "xspace"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "jpeg-encoder",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "xspace-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "keyring",
@@ -4204,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "xspace-photo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fast_image_resize",
  "getrandom 0.4.4",
@@ -4222,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "xspace-upload"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "rand 0.10.5",
