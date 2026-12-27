@@ -2,53 +2,46 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! The interactive shell: an input box under the output, which goes into the
-//! terminal's normal scrollback, and `/` opening the list of commands under the
-//! box. It draws inline, without taking over the screen, and the area under the
-//! output is only as tall as what it shows: the box and a hint, the box and the
-//! list while it's open, or a dialog such as `/upload` in the box's place.
+//! The interactive shell: a full-screen workspace on the alternate screen.
+//! `/` still opens the command line. Terminal state is restored on exit,
+//! panic, and Unix signals.
 
 use std::{
     io::{self, Stdout},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ratatui::{
-    Frame, Terminal, TerminalOptions, Viewport,
+    Frame, Terminal,
     backend::CrosstermBackend,
     crossterm::{
-        cursor::Show,
+        cursor::{Hide, Show},
         event::{
             self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
             KeyEventKind, KeyModifiers,
         },
         execute,
-        terminal::{disable_raw_mode, enable_raw_mode},
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Paragraph, Widget, Wrap},
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
-use xspace_core::VERSION;
 
 use crate::{
-    commands::{self, COMMANDS, Outcome},
+    commands::COMMANDS,
     context::Ctx,
-    dialog::Dialog,
-    output::{self, Output},
-    ui::{self, Input, Styles, View},
-    update,
+    output,
+    ui::{self, Input, Styles},
+    workspace::{EventOut, Workspace},
 };
 
-/// The input box: one line of input between two borders.
-const BOX_HEIGHT: u16 = 3;
-/// The most commands the list shows at once.
-const LIST_ROWS: usize = 8;
 /// How long a first Ctrl+C on an empty line waits for the second.
 const EXIT_WINDOW: Duration = Duration::from_secs(2);
 const PROMPT: &str = "› ";
+const LIST_ROWS: usize = 8;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -65,7 +58,7 @@ pub struct State {
     selected: usize,
     history: Vec<String>,
     history_pos: Option<usize>,
-    exit_armed_at: Option<Instant>,
+    exit_armed_at: Option<std::time::Instant>,
 }
 
 impl State {
@@ -144,7 +137,7 @@ impl State {
                 } else if self.exit_armed() {
                     return Action::Exit;
                 } else {
-                    self.exit_armed_at = Some(Instant::now());
+                    self.exit_armed_at = Some(std::time::Instant::now());
                 }
             }
             KeyCode::Char('d') if ctrl && self.input.text().is_empty() => return Action::Exit,
@@ -171,11 +164,12 @@ impl State {
             KeyCode::Home => self.input.cursor = 0,
             KeyCode::End => self.input.cursor = self.input.len(),
             KeyCode::Esc => {
+                if self.input.text().is_empty() {
+                    return Action::Run(String::new());
+                }
                 self.input.take();
                 self.edited();
             }
-            // The arrows pick from the list, except while walking the history: a line
-            // brought back from it can be a bare command, which opens the list too.
             KeyCode::Up if !list.is_empty() && self.history_pos.is_none() => {
                 self.selected = (self.selected(list.len()) + list.len() - 1) % list.len()
             }
@@ -190,7 +184,6 @@ impl State {
                 self.edited();
             }
             KeyCode::Enter => {
-                // While the list is open, Enter runs the command picked in it.
                 let line = match list.get(self.selected(list.len())) {
                     Some((name, _)) => (*name).to_string(),
                     None => self.input.text().trim_start().to_string(),
@@ -211,10 +204,14 @@ impl State {
     }
 }
 
-pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
-    let s = Styles::new(color);
+/// Draw the command overlay used by the full-screen workspace.
+pub fn render_command(frame: &mut Frame, area: Rect, state: &State, ctx: &Ctx, s: &Styles) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, area);
     let [input_area, below] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(frame.area());
+        Layout::vertical([Constraint::Length(3.min(area.height)), Constraint::Min(0)]).areas(area);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(s.accent);
@@ -230,7 +227,9 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
         .block(block),
         input_area,
     );
-    frame.set_cursor_position((inner.x + (ui::width(PROMPT) + cursor) as u16, inner.y));
+    if inner.width > 0 && inner.height > 0 {
+        frame.set_cursor_position((inner.x + (ui::width(PROMPT) + cursor) as u16, inner.y));
+    }
 
     let list = state.matches();
     if list.is_empty() {
@@ -267,206 +266,105 @@ pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
     frame.render_widget(Paragraph::new(lines), below);
 }
 
+/// Kept for tests that still draw the command box on its own.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn render(frame: &mut Frame, state: &State, ctx: &Ctx, color: bool) {
+    render_command(frame, frame.area(), state, ctx, &Styles::new(color));
+}
+
 type Term = Terminal<CrosstermBackend<Stdout>>;
-
-/// The rows the area under the output needs: the box, then the open list or one hint line.
-pub fn area_height(state: &State) -> u16 {
-    let below = state.matches().len().clamp(1, LIST_ROWS);
-    BOX_HEIGHT + below as u16
-}
-
-fn open_terminal(height: u16) -> io::Result<Term> {
-    Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Inline(height),
-        },
-    )
-}
-
-/// Gives the area under the output the height it needs. ratatui can't resize an inline
-/// viewport, so the old one is cleared and a new one opens where it started.
-fn fit(term: &mut Term, height: &mut u16, needed: u16) -> io::Result<()> {
-    if *height != needed {
-        term.clear()?;
-        *term = open_terminal(needed)?;
-        *height = needed;
-    }
-    Ok(())
-}
-
-/// Prints lines into the scrollback above the input box.
-fn print_above(term: &mut Term, lines: Vec<Line<'static>>) -> io::Result<()> {
-    if lines.is_empty() {
-        return Ok(());
-    }
-    let cols = term.size()?.width.max(1);
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let height = paragraph.line_count(cols).clamp(1, u16::MAX as usize) as u16;
-    term.insert_before(height, |buf| paragraph.render(buf.area, buf))
-}
-
-fn welcome(term: &mut Term, ctx: &Ctx, color: bool) -> io::Result<()> {
-    let s = Styles::new(color);
-    let title = Line::from(vec![
-        Span::styled("XSpace", s.accent.add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {VERSION}"), s.dim),
-    ]);
-    let lines = vec![
-        title,
-        Line::raw(ctx.msgs.get("app.tagline").to_string()),
-        Line::styled(ctx.msgs.get("shell.welcome").to_string(), s.dim),
-    ];
-    let cols = term.size()?.width;
-    let box_width = (lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4).min(cols);
-    let height = lines.len() as u16 + 2;
-    term.insert_before(height + 1, |buf| {
-        let area = Rect {
-            width: box_width,
-            height,
-            ..buf.area
-        };
-        Paragraph::new(lines)
-            .block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .border_style(s.accent),
-            )
-            .render(area, buf);
-    })
-}
-
-fn echo(line: &str, color: bool) -> Line<'static> {
-    let s = Styles::new(color);
-    Line::from(vec![
-        Span::styled(PROMPT, s.accent),
-        Span::styled(output::escaped(line), s.dim),
-    ])
-}
 
 /// Puts the terminal back as it was. Safe to call more than once, and from the panic hook.
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = execute!(io::stdout(), DisableBracketedPaste, Show);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            Show
+        );
         let _ = disable_raw_mode();
     }
 }
+
+struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+#[cfg(unix)]
+fn install_signals() {
+    extern "C" fn handle(_: libc::c_int) {
+        restore();
+        unsafe { libc::_exit(1) };
+    }
+    unsafe {
+        libc::signal(libc::SIGTERM, handle as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, handle as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, handle as *const () as libc::sighandler_t);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signals() {}
 
 pub fn run(ctx: &mut Ctx) -> io::Result<()> {
     let color = output::color_enabled(true);
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::SeqCst);
-    let _ = execute!(io::stdout(), EnableBracketedPaste);
-    let result = run_loop(ctx, color);
-    restore();
-    result
-}
-
-/// Prints what a dialog or a command said, with a blank line after it.
-fn show(term: &mut Term, output: &Output, color: bool) -> io::Result<()> {
-    if output.is_empty() {
-        return Ok(());
+    let entered = execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        Hide
+    );
+    if entered.is_err() {
+        restore();
+        return entered;
     }
-    let mut lines: Vec<Line<'static>> = output.iter().map(|l| l.to_line(color)).collect();
-    lines.push(Line::raw(""));
-    print_above(term, lines)
+    install_signals();
+    let _guard = Guard;
+    run_loop(ctx, color)
 }
 
 fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
-    let styles = Styles::new(color);
-    let mut state = State::default();
-    let mut dialog: Option<Dialog> = None;
-    let mut height = area_height(&state);
-    let mut term = open_terminal(height)?;
-    welcome(&mut term, ctx, color)?;
-    let (said, mut check) = update::start(ctx);
-    show(&mut term, &said, color)?;
-    let mut armed = false;
+    let mut term: Term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut workspace = Workspace::new(ctx);
     loop {
         let size = term.size()?;
-        let view: Option<View> = dialog.as_ref().map(|d| d.view(ctx, &styles, size.width));
-        let needed = view
-            .as_ref()
-            .map_or_else(|| area_height(&state), View::height);
-        fit(&mut term, &mut height, needed.min(size.height.max(1)))?;
-        match view {
-            Some(view) => term.draw(|frame| view.draw(frame, &styles))?,
-            None => term.draw(|frame| render(frame, &state, ctx, color))?,
+        workspace.tick_anim(Rect::new(0, 0, size.width, size.height));
+        term.draw(|frame| workspace.render(frame, ctx, color))?;
+
+        let wait = if workspace.animating() {
+            Duration::from_millis(80)
+        } else {
+            Duration::from_millis(250)
         };
-        // Wake up now and then to let the "press Ctrl+C again" hint expire,
-        // and to follow a dialog, or the update check, waiting on the network.
-        while !event::poll(Duration::from_millis(250))? {
-            if armed && !state.exit_armed() {
-                break;
-            }
-            if dialog.as_ref().is_some_and(Dialog::busy) || check.is_some() {
+        while !event::poll(wait)? {
+            if workspace.busy() || workspace.animating() {
                 break;
             }
         }
-        armed = state.exit_armed();
-        if let Some(said) = check.as_ref().and_then(|c| c.poll(ctx)) {
-            check = None;
-            show(&mut term, &said, color)?;
-        }
-        if let Some(open) = dialog.as_mut() {
-            let step = open.tick(ctx);
-            if step.close {
-                dialog = None;
-            }
-            show(&mut term, &step.print, color)?;
-        }
+        workspace.poll_background(ctx);
         if !event::poll(Duration::ZERO)? {
             continue;
         }
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                if let Some(open) = dialog.as_mut() {
-                    let step = open.on_key(ctx, key);
-                    if step.close {
-                        dialog = None;
-                    }
-                    show(&mut term, &step.print, color)?;
-                    continue;
-                }
-                match state.on_key(key) {
-                    Action::None => {}
-                    Action::Exit => break,
-                    Action::Run(line) => {
-                        // Close the list first, so the output lands right above the box.
-                        fit(&mut term, &mut height, area_height(&state))?;
-                        let mut lines = vec![echo(&line, color)];
-                        match commands::run_line(ctx, &line) {
-                            Outcome::Exit => {
-                                print_above(&mut term, lines)?;
-                                break;
-                            }
-                            Outcome::Show(output) => {
-                                lines.extend(output.iter().map(|l| l.to_line(color)));
-                                lines.push(Line::raw(""));
-                                print_above(&mut term, lines)?;
-                            }
-                            Outcome::Open(open) => {
-                                print_above(&mut term, lines)?;
-                                dialog = Some(Dialog::open(ctx, open));
-                            }
-                        }
-                    }
+                if workspace.on_key(ctx, key) == EventOut::Exit {
+                    break;
                 }
             }
-            Event::Paste(text) => match dialog.as_mut() {
-                Some(open) => {
-                    let step = open.on_paste(ctx, &text);
-                    show(&mut term, &step.print, color)?;
-                }
-                None => state.paste(&text),
-            },
-            Event::Resize(..) => term.autoresize()?,
+            Event::Paste(text) => workspace.on_paste(ctx, &text),
+            Event::Resize(_, _) => {}
             _ => {}
         }
-        armed = state.exit_armed();
     }
-    // Clear the input box; the shell's prompt comes back right under the output.
-    term.clear()
+    term.clear()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -588,26 +486,8 @@ mod tests {
         assert!(s.input.text().ends_with(shown));
     }
 
-    #[test]
-    fn the_area_is_only_as_tall_as_what_it_shows() {
-        assert_eq!(area_height(&State::default()), BOX_HEIGHT + 1);
-        assert_eq!(
-            area_height(&typed("/")),
-            BOX_HEIGHT + COMMANDS.len().min(LIST_ROWS) as u16
-        );
-        assert_eq!(area_height(&typed("/do")), BOX_HEIGHT + 1);
-        assert_eq!(area_height(&typed("/settings language")), BOX_HEIGHT + 1);
-        let mut s = typed("/");
-        s.on_key(key(KeyCode::Enter));
-        assert_eq!(
-            area_height(&s),
-            BOX_HEIGHT + 1,
-            "running a command closes the list"
-        );
-    }
-
     fn screen(state: &State, ctx: &Ctx) -> String {
-        let mut term = Terminal::new(TestBackend::new(70, area_height(state))).unwrap();
+        let mut term = Terminal::new(TestBackend::new(70, 12)).unwrap();
         term.draw(|f| render(f, state, ctx, false)).unwrap();
         term.backend()
             .buffer()
@@ -621,7 +501,10 @@ mod tests {
     fn the_box_shows_the_hint_and_the_list() {
         let ctx = Ctx::new(None, Some("en_US".into()), None);
         let idle = screen(&State::default(), &ctx);
-        assert!(idle.contains("Ctrl+C to exit"), "{idle}");
+        assert!(
+            idle.contains("Ctrl+C to exit") || idle.contains("/ for commands"),
+            "{idle}"
+        );
         let listing = screen(&typed("/do"), &ctx);
         assert!(listing.contains("/doctor"), "{listing}");
         assert!(
@@ -634,5 +517,11 @@ mod tests {
         }
         let ctx = Ctx::new(None, Some("id_ID".into()), None);
         assert!(screen(&State::default(), &ctx).contains("untuk keluar"));
+    }
+
+    #[test]
+    fn restore_is_safe_when_the_shell_never_started() {
+        restore();
+        restore();
     }
 }

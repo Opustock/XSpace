@@ -4,12 +4,13 @@
 
 use std::path::Path;
 
-use ratatui::text::Line;
+use ratatui::{style::Style, text::Line};
 use xspace_core::i18n::Messages;
 use xspace_photo::{Outcome, Status};
 
-use super::{PhotoWizard, Screen};
+use super::{PhotoWizard, Screen, Settings};
 use crate::{
+    anim,
     context::Ctx,
     output::{OutLine, Tone},
     photo::text,
@@ -42,6 +43,10 @@ fn menu(view: &mut View, choices: &Menu, s: &Styles) {
     view.body.extend(choices.lines(s));
 }
 
+fn step_banner(m: &Messages, step: &str, s: &Styles) -> Line<'static> {
+    Line::styled(m.get(step).to_string(), s.dim)
+}
+
 impl PhotoWizard {
     pub fn view(&self, ctx: &Ctx, s: &Styles, cols: u16) -> View {
         let m = &ctx.msgs;
@@ -55,33 +60,132 @@ impl PhotoWizard {
             pinned: 0,
         };
         match &self.screen {
-            Screen::Source(field) | Screen::Output(field) => {
-                let (label, hint) = if matches!(self.screen, Screen::Source(_)) {
-                    ("photo.source", "photo.source_hint")
-                } else {
-                    ("photo.output", "photo.output_hint")
-                };
-                let (lines, cursor) = field.lines(s, width, m.get(label));
-                view.body.push(Line::styled(m.get(hint).to_owned(), s.dim));
+            Screen::Source(field) => {
+                view.title = m.get("photo.step.source").into();
+                view.body.push(step_banner(m, "photo.steps.source", s));
+                view.body.push(Line::raw(""));
+                view.body
+                    .push(Line::styled(m.get("photo.source_hint").to_owned(), s.dim));
+                view.body
+                    .push(Line::styled(m.get("photo.source_detail").to_owned(), s.dim));
+                view.body.push(Line::raw(""));
+                let (lines, cursor) = field.lines(s, width, m.get("photo.source"));
                 view.body.extend(lines);
-                view.cursor = Some((1, cursor));
+                view.cursor = Some((5, cursor));
                 view.keys = m.get("photo.keys.path").into();
             }
-            Screen::Size(choices) => {
-                view.title = m.get("photo.size").into();
+            Screen::Settings(settings) => {
+                view.title = m.get("photo.step.settings").into();
+                view.body.push(step_banner(m, "photo.steps.settings", s));
                 view.body.push(path(m, "photo.source", &self.source, width));
+                view.body.push(Line::raw(""));
+                view.body
+                    .push(Line::styled(m.get("photo.size").to_owned(), s.selected()));
+                view.body.extend(size_lines(m, s, settings, width));
                 view.body
                     .push(Line::styled(m.get("photo.limit_hint").to_owned(), s.dim));
-                menu(&mut view, choices, s);
+                view.body.push(Line::raw(""));
+                view.body
+                    .push(Line::styled(m.get("photo.output").to_owned(), s.selected()));
+                let dest = if settings.custom_output {
+                    settings.output.input.text().to_string()
+                } else {
+                    text::path(&self.default_output())
+                };
+                let mark = if settings.focus == Settings::OUTPUT {
+                    "› "
+                } else {
+                    "  "
+                };
+                if settings.editing {
+                    let (lines, cursor) = settings.output.lines(s, width, m.get("photo.output"));
+                    let start = view.body.len() as u16;
+                    view.body.extend(lines);
+                    view.cursor = Some((start, cursor));
+                    view.keys = m.get("photo.keys.path").into();
+                } else {
+                    let shown = if dest.is_empty() {
+                        text::path(&self.default_output())
+                    } else {
+                        dest
+                    };
+                    view.body.push(Line::styled(
+                        format!("{mark}{}", ui::fit_left(&shown, width.saturating_sub(2))),
+                        if settings.focus == Settings::OUTPUT {
+                            s.selected()
+                        } else {
+                            Style::default()
+                        },
+                    ));
+                    view.body
+                        .push(Line::styled(m.get("photo.output_hint").to_owned(), s.dim));
+                    view.body.push(Line::raw(""));
+                    view.body.push(Line::styled(
+                        m.fmt(
+                            "photo.settings",
+                            &[("size", text::size_label(m, self.size))],
+                        ),
+                        s.dim,
+                    ));
+                    view.body.push(Line::raw(""));
+                    let cont = settings.focus == Settings::CONTINUE;
+                    let back = settings.focus == Settings::BACK;
+                    view.body.push(Line::styled(
+                        format!(
+                            "{}{}",
+                            if cont { "› " } else { "  " },
+                            m.get("photo.continue")
+                        ),
+                        if cont {
+                            s.selected()
+                        } else {
+                            Default::default()
+                        },
+                    ));
+                    view.body.push(Line::styled(
+                        format!("{}{}", if back { "› " } else { "  " }, m.get("photo.back")),
+                        if back {
+                            s.selected()
+                        } else {
+                            Default::default()
+                        },
+                    ));
+                    view.focus = Some(settings.focus as u16 + 4);
+                    view.keys = m.get("photo.keys.settings").into();
+                }
             }
             Screen::Reading(_) => {
+                view.title = m.get("photo.step.preview").into();
+                view.body.push(step_banner(m, "photo.steps.preview", s));
                 view.body.push(path(m, "photo.source", &self.source, width));
-                view.body.push(Line::raw(m.get("photo.reading").to_owned()));
+                view.body.push(Line::raw(""));
+                view.body.push(Line::styled(
+                    format!("{}  {}", anim::spinner(0), m.get("photo.reading")),
+                    s.accent,
+                ));
+                view.body.push(Line::styled(
+                    m.get("photo.reading_detail").to_owned(),
+                    s.dim,
+                ));
                 view.keys = m.get("photo.keys.cancel").into();
             }
-            Screen::Review(choices) | Screen::Confirm(choices) => {
+            Screen::Preview(choices) | Screen::Confirm(choices) => {
                 let plan = self.plan();
-                view.title = m.get("photo.review").into();
+                let confirming = matches!(self.screen, Screen::Confirm(_));
+                view.title = if confirming {
+                    m.get("photo.step.confirm").into()
+                } else {
+                    m.get("photo.step.preview").into()
+                };
+                view.body.push(step_banner(
+                    m,
+                    if confirming {
+                        "photo.steps.confirm"
+                    } else {
+                        "photo.steps.preview"
+                    },
+                    s,
+                ));
                 view.body.push(path(m, "photo.source", &self.source, width));
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
@@ -90,16 +194,46 @@ impl PhotoWizard {
                         .into_iter()
                         .map(|o| line(s, o)),
                 );
-                if matches!(self.screen, Screen::Confirm(_)) {
+                view.body.push(Line::raw(""));
+                view.body
+                    .push(Line::styled(m.get("photo.files").to_owned(), s.selected()));
+                let room = width.saturating_sub(2);
+                for entry in plan.entries().iter().take(12) {
+                    let desc = text::description(m, entry, None);
+                    let name = ui::fit_left(&text::name(entry), room / 2);
+                    view.body.push(line(
+                        s,
+                        OutLine {
+                            tone: desc.tone,
+                            text: format!("{name}  {}", desc.text),
+                        },
+                    ));
+                }
+                if plan.entries().len() > 12 {
+                    view.body.push(Line::styled(
+                        m.fmt(
+                            "photo.more_files",
+                            &[("n", &m.count((plan.entries().len() - 12) as u64))],
+                        ),
+                        s.dim,
+                    ));
+                }
+                if confirming {
                     let rejected = plan.counts().rejected;
                     let question = if rejected == 0 {
                         m.get("photo.confirm").to_owned()
                     } else {
                         m.fmt("photo.partial", &[("n", &m.count(rejected as u64))])
                     };
+                    view.body.push(Line::raw(""));
                     view.body.push(Line::styled(question, s.warn));
+                    view.body
+                        .push(Line::styled(m.get("photo.safe").to_owned(), s.dim));
                 }
                 menu(&mut view, choices, s);
+                if confirming {
+                    view.keys = m.get("photo.keys.confirm").into();
+                }
             }
             Screen::Details(i) => {
                 let entries = self.plan().entries();
@@ -127,10 +261,22 @@ impl PhotoWizard {
             }
             Screen::Writing(run) => {
                 let plan = self.plan();
+                let ready = plan.counts().ready.max(1);
                 let n = (run.finished + 1).min(plan.counts().ready);
                 view.title = text::progress(m, n, plan.counts().ready);
+                view.body.push(step_banner(m, "photo.steps.write", s));
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
+                view.body.push(Line::raw(""));
+                let bar = ui::progress_bar(run.finished, ready, width.clamp(8, 32));
+                view.body.push(Line::styled(
+                    format!(
+                        "{}  {bar}  {n}/{}",
+                        anim::spinner(run.finished as u64),
+                        plan.counts().ready
+                    ),
+                    s.accent,
+                ));
                 if let Some(i) = run.active {
                     let entry = &plan.entries()[i];
                     view.body
@@ -158,6 +304,7 @@ impl PhotoWizard {
                 let plan = self.plan();
                 let report = self.report.as_ref().unwrap();
                 view.title = m.get("photo.summary").into();
+                view.body.push(step_banner(m, "photo.steps.done", s));
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
                 view.body.extend(
@@ -175,6 +322,9 @@ impl PhotoWizard {
                         text::description(m, &plan.entries()[i], Some(report.outcomes[i])),
                     ));
                 }
+                view.body.push(Line::raw(""));
+                view.body
+                    .push(Line::styled(m.get("photo.done_hint").to_owned(), s.ok));
                 view.keys = m.get("photo.keys.close").into();
                 menu(&mut view, choices, s);
             }
@@ -184,4 +334,28 @@ impl PhotoWizard {
         }
         view
     }
+}
+
+fn size_lines(m: &Messages, s: &Styles, settings: &Settings, _width: usize) -> Vec<Line<'static>> {
+    let options = [
+        (Settings::ORIGINAL, "photo.original"),
+        (Settings::LIMIT, "photo.limit"),
+    ];
+    options
+        .into_iter()
+        .map(|(i, key)| {
+            let here = settings.focus == i;
+            let chosen = settings.size_sel == i;
+            let mark = if here { "› " } else { "  " };
+            let radio = if chosen { "(•)" } else { "( )" };
+            Line::styled(
+                format!("{mark}{radio} {}", m.get(key)),
+                if here {
+                    s.selected()
+                } else {
+                    Default::default()
+                },
+            )
+        })
+        .collect()
 }

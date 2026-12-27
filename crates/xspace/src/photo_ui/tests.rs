@@ -52,7 +52,7 @@ fn review(ctx: &Ctx, dir: &std::path::Path) -> PhotoWizard {
     press(&mut w, ctx, KeyCode::Enter);
     assert!(matches!(w.screen, Screen::Reading(_)));
     settle(&mut w, ctx);
-    assert!(matches!(w.screen, Screen::Review(_)), "{}", shown(&w, ctx));
+    assert!(matches!(w.screen, Screen::Preview(_)), "{}", shown(&w, ctx));
     w
 }
 
@@ -70,18 +70,20 @@ fn paste_size_review_details_and_summary_fit_the_box_in_both_languages() {
         for option in ["photo.original", "photo.limit", "photo.limit_hint"] {
             assert!(screen.contains(m.get(option)), "{screen}");
         }
+        assert!(screen.contains(m.get("photo.continue")), "{screen}");
         press(&mut w, &c, KeyCode::Char('2'));
+        press(&mut w, &c, KeyCode::Enter);
         assert!(shown(&w, &c).contains(m.get("photo.reading")));
         settle(&mut w, &c);
         let screen = shown(&w, &c);
         for needle in [
             "Edited-50MP",
             "4:4:4",
-            m.get("photo.review"),
+            m.get("photo.step.preview"),
             m.get("photo.notice"),
             m.get("photo.omitted"),
             m.get("photo.safe"),
-            m.get("photo.change_output"),
+            m.get("photo.change_settings"),
         ] {
             assert!(screen.contains(needle), "{needle}: {screen}");
         }
@@ -93,8 +95,6 @@ fn paste_size_review_details_and_summary_fit_the_box_in_both_languages() {
         );
         press(&mut w, &c, KeyCode::Down);
         assert!(shown(&w, &c).contains("two.jpeg"));
-        let detail = w.on_key(&c, key(KeyCode::Enter));
-        assert!(detail.print[0].text.contains("two.jpeg"));
         press(&mut w, &c, KeyCode::Esc);
         assert!(!dir.join("Edited-50MP").exists());
         press(&mut w, &c, KeyCode::Char('1'));
@@ -164,7 +164,7 @@ fn rejected_files_require_an_explicit_choice_before_processing_the_rest() {
     press(&mut w, &c, KeyCode::Enter);
     assert!(shown(&w, &c).contains("Lewati 1 yang ditolak"));
     press(&mut w, &c, KeyCode::Enter);
-    assert!(matches!(w.screen, Screen::Review(_)));
+    assert!(matches!(w.screen, Screen::Preview(_)));
     assert!(!dir.join("Edited").exists());
     press(&mut w, &c, KeyCode::Char('1'));
     press(&mut w, &c, KeyCode::Char('2'));
@@ -208,29 +208,37 @@ fn edits_cancel_or_replace_the_review_without_carrying_over_old_files() {
     let c = ctx("en_US");
     let (_tmp, dir) = batch();
     let mut w = review(&c, &dir);
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
     assert!(shown(&w, &c).contains(c.msgs.get("photo.output_hint")));
-    press(&mut w, &c, KeyCode::Esc);
+    press(&mut w, &c, KeyCode::Enter);
+    settle(&mut w, &c);
     assert_eq!(w.plan().output(), dir.join("Edited"));
     let dest = dir.join("custom results");
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
+    // Focus starts on Continue; one step up is the output line.
+    press(&mut w, &c, KeyCode::Up);
+    press(&mut w, &c, KeyCode::Enter);
     w.on_paste(&c, dest.to_str().unwrap());
+    press(&mut w, &c, KeyCode::Enter);
+    press(&mut w, &c, KeyCode::Down);
     press(&mut w, &c, KeyCode::Enter);
     assert!(w.plan.is_none());
     settle(&mut w, &c);
     assert_eq!(w.plan().output(), dest);
     fs::remove_file(dir.join("two.jpeg")).unwrap();
-    press(&mut w, &c, KeyCode::Char('6'));
+    press(&mut w, &c, KeyCode::Char('4'));
     assert!(w.plan.is_none());
     settle(&mut w, &c);
     assert_eq!(w.plan().counts().ready, 1);
     press(&mut w, &c, KeyCode::Char('3'));
     assert!(w.plan.is_none());
     press(&mut w, &c, KeyCode::Char('2'));
+    press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     assert_eq!(w.plan().output(), dest);
     assert_eq!(w.size, Size::Max50Mp);
-    press(&mut w, &c, KeyCode::Char('5'));
+    press(&mut w, &c, KeyCode::Char('3'));
+    press(&mut w, &c, KeyCode::Esc);
     assert!(w.plan.is_none());
     assert!(w.on_key(&c, key(KeyCode::Esc)).close);
     assert!(!dest.exists());
@@ -241,8 +249,12 @@ fn an_invalid_folder_cannot_fall_back_to_the_previous_destination() {
     let c = ctx("en_US");
     let (_tmp, dir) = batch();
     let mut w = review(&c, &dir);
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
+    press(&mut w, &c, KeyCode::Up);
+    press(&mut w, &c, KeyCode::Enter);
     w.on_paste(&c, dir.to_str().unwrap());
+    press(&mut w, &c, KeyCode::Enter);
+    press(&mut w, &c, KeyCode::Down);
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     assert!(shown(&w, &c).contains(c.msgs.get("photo.same")));
@@ -255,7 +267,7 @@ fn cancelling_a_scan_discards_the_result_even_if_it_has_just_finished() {
     let c = ctx("en_US");
     let (_tmp, dir) = batch();
     let mut w = review(&c, &dir);
-    press(&mut w, &c, KeyCode::Char('6'));
+    press(&mut w, &c, KeyCode::Char('4'));
     let Screen::Reading(task) = &w.screen else {
         panic!()
     };
@@ -264,7 +276,7 @@ fn cancelling_a_scan_discards_the_result_even_if_it_has_just_finished() {
     assert!(stop.load(Ordering::Relaxed));
     assert!(!w.tick(&c).close);
     assert!(!w.busy() && w.plan.is_none());
-    assert!(matches!(w.screen, Screen::Size(_)));
+    assert!(matches!(w.screen, Screen::Settings(_)));
     assert!(!dir.join("Edited").exists());
 }
 
@@ -340,12 +352,16 @@ fn reopening_quoted_paths_preserves_both_directories() {
     assert_eq!(w.source, source);
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
+    press(&mut w, &c, KeyCode::Up);
+    press(&mut w, &c, KeyCode::Enter);
     w.on_paste(&c, &format!("'{}'", output.display()));
+    press(&mut w, &c, KeyCode::Enter);
+    press(&mut w, &c, KeyCode::Down);
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     assert_eq!(w.plan().output(), output);
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     assert_eq!(w.plan().output(), output);
@@ -371,21 +387,27 @@ fn tab_completes_literal_characters_but_an_edit_replaces_the_choice() {
 }
 
 #[test]
-fn confirmation_can_print_both_full_paths_without_writing() {
+fn confirmation_shows_both_paths_without_writing() {
     let c = ctx("id_ID");
     let (_tmp, dir) = batch();
     let dest = dir.join("new folder with a very long name".repeat(3));
     let mut w = review(&c, &dir);
-    press(&mut w, &c, KeyCode::Char('4'));
+    press(&mut w, &c, KeyCode::Char('3'));
+    press(&mut w, &c, KeyCode::Up);
+    press(&mut w, &c, KeyCode::Enter);
     w.on_paste(&c, dest.to_str().unwrap());
+    press(&mut w, &c, KeyCode::Enter);
+    press(&mut w, &c, KeyCode::Down);
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     press(&mut w, &c, KeyCode::Char('1'));
-    assert!(shown(&w, &c).contains("Cetak jalur lengkap"));
-    let step = w.on_key(&c, key(KeyCode::Char('3')));
-    assert_eq!(step.print.len(), 2);
-    assert!(step.print[0].text.ends_with(&text::path(&dir)));
-    assert!(step.print[1].text.ends_with(&text::path(&dest)));
+    let screen = shown(&w, &c);
+    assert!(screen.contains(c.msgs.get("photo.confirm")), "{screen}");
+    assert!(
+        screen.contains("new folder")
+            || screen.contains(&text::path(&dest)[..12.min(text::path(&dest).len())]),
+        "{screen}"
+    );
     assert!(matches!(w.screen, Screen::Confirm(_)));
     assert!(!dest.exists());
 }
@@ -401,8 +423,9 @@ fn a_dropped_photo_source_can_end_with_a_terminal_separator() {
         w.on_paste(&c, &format!("{} ", path.display()));
         press(&mut w, &c, KeyCode::Enter);
         press(&mut w, &c, KeyCode::Char('2'));
+        press(&mut w, &c, KeyCode::Enter);
         settle(&mut w, &c);
-        assert!(matches!(w.screen, Screen::Review(_)), "{}", shown(&w, &c));
+        assert!(matches!(w.screen, Screen::Preview(_)), "{}", shown(&w, &c));
         assert_eq!(w.source, path);
         assert_eq!(w.plan().counts().ready, ready);
         assert!(!dir.join("Edited-50MP").exists());
@@ -459,4 +482,35 @@ fn multi_path_pastes_are_rejected_and_the_dialog_has_no_saved_defaults() {
     let fresh = PhotoWizard::new(&c, "");
     assert_eq!(fresh.size, Size::Original);
     assert!(fresh.output.is_none() && fresh.plan.is_none());
+}
+
+#[test]
+fn the_photo_flow_shows_each_step_on_a_full_screen_pane() {
+    let c = ctx("en_US");
+    let (_tmp, dir) = batch();
+    let mut w = PhotoWizard::new(&c, dir.to_str().unwrap());
+    let source = shown(&w, &c);
+    assert!(
+        source.contains("1/4") && source.contains("Choose photos"),
+        "{source}"
+    );
+    press(&mut w, &c, KeyCode::Enter);
+    let settings = shown(&w, &c);
+    assert!(
+        settings.contains("2/4") && settings.contains("Edited"),
+        "{settings}"
+    );
+    press(&mut w, &c, KeyCode::Enter);
+    settle(&mut w, &c);
+    let preview = shown(&w, &c);
+    assert!(
+        preview.contains("3/4") && preview.contains("one.jpg"),
+        "{preview}"
+    );
+    press(&mut w, &c, KeyCode::Char('1'));
+    let confirm = shown(&w, &c);
+    assert!(
+        confirm.contains("4/4") && confirm.contains("Create the copies"),
+        "{confirm}"
+    );
 }

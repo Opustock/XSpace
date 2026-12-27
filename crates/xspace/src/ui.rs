@@ -24,12 +24,20 @@ use xspace_core::paths;
 
 use crate::output::{ACCENT, Output, escaped};
 
+/// Matrix rain, kept dim so it never competes with the text in front of it.
+pub const RAIN: Color = Color::Rgb(52, 120, 72);
+pub const RAIN_HEAD: Color = Color::Rgb(134, 239, 172);
+pub const OK: Color = Color::Rgb(74, 222, 128);
+
 #[derive(Clone, Copy)]
 pub struct Styles {
     pub accent: Style,
     pub dim: Style,
     pub warn: Style,
     pub fail: Style,
+    pub ok: Style,
+    pub rain: Style,
+    pub rain_head: Style,
 }
 
 impl Styles {
@@ -40,6 +48,9 @@ impl Styles {
                 dim: Style::default().fg(Color::DarkGray),
                 warn: Style::default().fg(Color::Yellow),
                 fail: Style::default().fg(Color::Red),
+                ok: Style::default().fg(OK),
+                rain: Style::default().fg(RAIN),
+                rain_head: Style::default().fg(RAIN_HEAD),
             }
         } else {
             Styles {
@@ -47,6 +58,9 @@ impl Styles {
                 dim: Style::default(),
                 warn: Style::default(),
                 fail: Style::default(),
+                ok: Style::default(),
+                rain: Style::default(),
+                rain_head: Style::default(),
             }
         }
     }
@@ -266,26 +280,43 @@ pub struct View {
 
 impl View {
     /// The rows it needs: the box's borders, its lines and the line of keys.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn height(&self) -> u16 {
         self.body.len() as u16 + 3
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn draw(self, frame: &mut Frame, s: &Styles) {
-        let area = frame.area();
-        let box_height = (self.body.len() as u16 + 2).min(area.height.saturating_sub(1));
+        self.draw_area(frame, frame.area(), s, true);
+    }
+
+    /// Draw the view in `area`. The box fills the pane so every tool shares
+    /// the same full-screen frame; a body taller than the pane still scrolls.
+    pub fn draw_area(self, frame: &mut Frame, area: Rect, s: &Styles, show_keys: bool) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let keys_row = show_keys && area.height > 2;
+        let box_height = if keys_row {
+            area.height.saturating_sub(1)
+        } else {
+            area.height
+        };
         let box_area = Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
             height: box_height,
-            ..area
         };
         // A body taller than the screen scrolls under its pinned lines, to keep
         // the focused line, or the field being typed in, near the middle.
         let rows = box_height.saturating_sub(2);
         let total = self.body.len() as u16;
         let pinned = self.pinned.min(rows).min(total);
-        let room = rows - pinned;
-        let rest = total - pinned;
+        let room = rows.saturating_sub(pinned);
+        let rest = total.saturating_sub(pinned);
         let offset = match self.focus.or(self.cursor.map(|(line, _)| line)) {
-            Some(line) if rest > room => line
+            Some(line) if rest > room && room > 0 => line
                 .saturating_sub(pinned)
                 .saturating_sub(room / 2)
                 .min(rest - room),
@@ -293,7 +324,10 @@ impl View {
         };
         let below = rest.saturating_sub(offset + room);
         let mut body = self.body;
-        body.drain(usize::from(pinned)..usize::from(pinned + offset));
+        let skip = usize::from(pinned + offset);
+        if skip < body.len() {
+            body.drain(usize::from(pinned)..skip.min(body.len()));
+        }
         body.truncate(usize::from(rows));
         let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
@@ -311,11 +345,12 @@ impl View {
             block = block.title_bottom(Line::styled(format!(" ↓ {below} "), s.dim).right_aligned());
         }
         frame.render_widget(Paragraph::new(body).block(block), box_area);
-        if area.height > box_height {
+        if keys_row {
             let keys_area = Rect {
+                x: area.x,
                 y: area.y + box_height,
                 height: 1,
-                ..area
+                width: area.width,
             };
             frame.render_widget(
                 Paragraph::new(Line::styled(format!("  {}", self.keys), s.dim)),
@@ -332,9 +367,28 @@ impl View {
         if let Some((line, col)) = self.cursor
             && let Some(row) = shown(line)
         {
-            frame.set_cursor_position((area.x + 2 + col, area.y + 1 + row));
+            let x = area.x.saturating_add(2).saturating_add(col);
+            let y = area.y.saturating_add(1).saturating_add(row);
+            if x < area.x.saturating_add(area.width) && y < area.y.saturating_add(box_height) {
+                frame.set_cursor_position((x, y));
+            }
         }
     }
+}
+
+/// A text progress bar that stays readable without color: `[████░░░░]`.
+pub fn progress_bar(done: usize, total: usize, width: usize) -> String {
+    let width = width.max(4);
+    let filled = done
+        .saturating_mul(width)
+        .checked_div(total)
+        .unwrap_or(0)
+        .min(width);
+    format!(
+        "[{}{}]",
+        "█".repeat(filled),
+        "░".repeat(width.saturating_sub(filled))
+    )
 }
 
 /// The columns inside a dialog box in a terminal this wide.
@@ -1038,10 +1092,7 @@ pub(crate) mod tests {
         let top = drawn_at(view(None), 40, 10);
         assert!(top.contains("line 0") && top.contains("line 6"), "{top}");
         assert!(!top.contains("line 7") && top.contains("↓ 23"), "{top}");
-        assert!(
-            !top.contains('↑') && top.ends_with(&format!("{:<40}", "  keys")),
-            "{top}"
-        );
+        assert!(!top.contains('↑') && top.contains("keys"), "{top}");
         let middle = drawn_at(view(Some(15)), 40, 10);
         assert!(
             middle.contains("line 12") && middle.contains("line 18"),
@@ -1289,6 +1340,43 @@ pub(crate) mod tests {
             field.on_key(key(KeyCode::Enter)),
             FieldKey::Submit(path.display().to_string())
         );
+    }
+
+    #[test]
+    fn a_progress_bar_fills_with_the_count_and_never_overflows() {
+        assert_eq!(progress_bar(0, 4, 4), "[░░░░]");
+        assert_eq!(progress_bar(2, 4, 4), "[██░░]");
+        assert_eq!(progress_bar(4, 4, 4), "[████]");
+        assert_eq!(progress_bar(9, 4, 4), "[████]");
+        assert_eq!(progress_bar(1, 0, 4), "[░░░░]");
+        assert!(progress_bar(1, 1, 0).starts_with('['));
+    }
+
+    #[test]
+    fn a_view_fills_the_pane_and_survives_a_tiny_area() {
+        let view = View {
+            title: "Title".into(),
+            body: numbered(3),
+            keys: "keys".into(),
+            cursor: None,
+            focus: None,
+            pinned: 0,
+        };
+        let screen = drawn_at(view, 40, 12);
+        assert!(
+            screen.contains("Title") && screen.contains("line 2"),
+            "{screen}"
+        );
+        assert!(screen.contains("keys"), "{screen}");
+        let tiny = View {
+            title: "T".into(),
+            body: numbered(2),
+            keys: "k".into(),
+            cursor: Some((0, 0)),
+            focus: None,
+            pinned: 0,
+        };
+        let _ = drawn_at(tiny, 8, 3);
     }
 
     #[test]

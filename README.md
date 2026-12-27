@@ -1,6 +1,6 @@
 # XSpace
 
-A terminal workspace for microstock contributors. Type `/` and pick a tool.
+A terminal workspace for microstock contributors. Pick a tool on the home screen, or type `/`.
 
 Prepare sRGB JPEG copies, or send batches of photos and videos to microstock agencies over FTPS and SFTP.
 XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.
@@ -92,10 +92,10 @@ version is out: it asks GitHub at most once a day, and `/settings` turns this of
 
 ## Preparing photos
 
-Run `/photo` and type, paste or drag in one JPEG or a folder. Subfolders stay out. Choose **Original dimensions**
-or **Up to 50 MP**, then check the file counts and the output folder. **See the details** shows the dimensions
-and any problems per file. Choose **Process**, check the output path and confirm to create copies. **Print full paths**
-shows the complete paths when the terminal is narrow. No account or upload is involved.
+Open **Photo** from the home screen, or run `/photo`, and type, paste or drag in one JPEG or a folder. Subfolders stay
+out. Choose **Original dimensions** or **Up to 50 MP** and the output folder, then check the file list and counts.
+**See the details** shows the dimensions and any problems per file. Choose **Process**, check the output path and
+confirm to create copies. Progress and results stay on the same screen. No account or upload is involved.
 
 ```sh
 xspace photo batch --dry-run
@@ -267,8 +267,9 @@ cargo build --release
 
 ## Bahasa Indonesia
 
-XSpace adalah ruang kerja di terminal untuk kontributor microstock: ketik `/` lalu pilih tool. Gunakan `/photo`
-untuk menyiapkan salinan JPEG sRGB atau `/upload` untuk mengirim foto dan video lewat FTPS dan SFTP.
+XSpace adalah ruang kerja di terminal untuk kontributor microstock: pilih tool di layar utama, atau ketik `/`. Gunakan
+**Foto** atau `/photo` untuk menyiapkan salinan JPEG sRGB, atau **Upload** untuk mengirim foto dan video lewat FTPS
+dan SFTP.
 
 Pasang di macOS dan Linux:
 
@@ -283,10 +284,10 @@ irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | ie
 ```
 
 Lalu buka terminal baru dan jalankan `xspace`. Bahasanya mengikuti sistemmu, dan bisa diganti lewat `/settings`.
-Dengan `/photo`, pilih satu JPEG atau folder tanpa subfolder. Pilih **Ukuran asli** atau **Maksimal 50 MP**,
-periksa rincian, lalu konfirmasikan prosesnya. Salinan di `Edited/` atau `Edited-50MP/` hanya membawa profil
-sRGB, bukan metadata asli. Foto asli tetap dan hasil lama tidak ditimpa. Coba `xspace photo batch --dry-run`
-untuk melihat pratinjau tanpa membuat salinan. Lihat [batas dan izin folder](#preparing-photos).
+Dengan **Foto**, pilih satu JPEG atau folder tanpa subfolder, lalu ukuran dan folder hasil. Periksa daftar berkas,
+lalu konfirmasikan prosesnya. Salinan di `Edited/` atau `Edited-50MP/` hanya membawa profil sRGB, bukan metadata
+asli. Foto asli tetap dan hasil lama tidak ditimpa. Coba `xspace photo batch --dry-run` untuk melihat pratinjau
+tanpa membuat salinan. Lihat [batas dan izin folder](#preparing-photos).
 
 Untuk mengirim hasilnya, simpan akun agency lewat `/accounts`, lalu pilih folder hasil saja di `/upload`.
 
