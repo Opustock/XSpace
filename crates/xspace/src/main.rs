@@ -6,9 +6,11 @@
 
 mod accounts;
 mod accounts_ui;
+mod anim;
 mod commands;
 mod context;
 mod dialog;
+mod layout;
 mod output;
 mod photo;
 mod photo_ui;
@@ -19,6 +21,7 @@ mod ui;
 mod update;
 mod upload;
 mod upload_ui;
+mod workspace;
 
 use std::{io::IsTerminal, panic::PanicHookInfo, path::PathBuf, process::ExitCode, time::Instant};
 

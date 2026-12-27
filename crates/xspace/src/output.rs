@@ -80,6 +80,7 @@ impl OutLine {
     }
 
     /// The line for the shell. Only the mark of a check is colored, so its text stays easy to read.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn to_line(&self, color: bool) -> Line<'static> {
         let style = match (color, self.tone) {
             (false, _) | (true, Tone::Plain) => Style::default(),

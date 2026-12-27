@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional terms under GPL section 7 apply: see NOTICE.md.
 
-//! `/photo` keeps the reviewed plan until the user changes an option.
-//! Only a read can be abandoned when the user leaves the dialog.
+//! `/photo` as a guided full-screen flow: source, size and folder, preview,
+//! confirm, progress, then results. The reviewed plan stays until an option
+//! changes. Only a read can be abandoned when the user leaves.
 
 mod view;
 
@@ -11,7 +12,7 @@ mod view;
 mod tests;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -75,12 +76,29 @@ impl Writing {
     }
 }
 
+/// Settings: size, output folder, then Continue or Back.
+struct Settings {
+    size_sel: usize,
+    output: PathField,
+    focus: usize,
+    editing: bool,
+    custom_output: bool,
+}
+
+impl Settings {
+    const ORIGINAL: usize = 0;
+    const LIMIT: usize = 1;
+    const OUTPUT: usize = 2;
+    const CONTINUE: usize = 3;
+    const BACK: usize = 4;
+    const ROWS: usize = 5;
+}
+
 enum Screen {
     Source(PathField),
-    Size(Menu),
-    Output(PathField),
+    Settings(Settings),
     Reading(Reading),
-    Review(Menu),
+    Preview(Menu),
     Confirm(Menu),
     Details(usize),
     Writing(Writing),
@@ -153,26 +171,24 @@ impl PhotoWizard {
         self.screen = Screen::Source(PathField::from_path(&self.source));
     }
 
-    fn output_field(&mut self) {
-        let field = self
-            .output
-            .as_deref()
-            .map_or_else(|| PathField::new(""), PathField::from_path);
-        self.screen = Screen::Output(field);
+    fn default_output(&self) -> PathBuf {
+        default_output(&self.source, self.size)
     }
 
-    fn sizes(&mut self, m: &Messages) {
+    fn settings_screen(&mut self) {
         self.plan = None;
-        let mut menu = Menu::new(
-            vec![
-                Item::new(m.get("photo.original")),
-                Item::new(m.get("photo.limit")),
-                Item::new(m.get("photo.back")),
-            ],
-            true,
-        );
-        menu.selected = usize::from(self.size == Size::Max50Mp);
-        self.screen = Screen::Size(menu);
+        let shown = self.output.clone().unwrap_or_else(|| self.default_output());
+        let mut settings = Settings {
+            size_sel: usize::from(self.size == Size::Max50Mp),
+            output: PathField::from_path(&shown),
+            focus: Settings::CONTINUE,
+            editing: false,
+            custom_output: self.output.is_some(),
+        };
+        if !settings.custom_output {
+            settings.output = PathField::new("");
+        }
+        self.screen = Screen::Settings(settings);
     }
 
     fn check(&mut self, m: &Messages) {
@@ -194,13 +210,13 @@ impl PhotoWizard {
                 })
             }
             Err(_) => {
-                self.sizes(m);
+                self.settings_screen();
                 self.notice = Some(m.get("upload.ui.read_failed").to_owned());
             }
         }
     }
 
-    fn review(&mut self, m: &Messages) {
+    fn preview(&mut self, m: &Messages) {
         let plan = self.plan();
         let mut items = Vec::new();
         if plan.counts().ready > 0 {
@@ -212,20 +228,14 @@ impl PhotoWizard {
         } else {
             details
         });
-        for key in [
-            "photo.change_size",
-            "photo.change_output",
-            "photo.change_source",
-            "photo.check_again",
-            "photo.close",
-        ] {
+        for key in ["photo.change_settings", "photo.check_again", "photo.close"] {
             items.push(Item::new(m.get(key)));
         }
         let mut menu = Menu::new(items, true);
-        if plan.entries().is_empty() {
-            menu.selected = 3;
+        if plan.entries().is_empty() || plan.counts().ready == 0 {
+            menu.selected = usize::from(plan.counts().ready == 0);
         }
-        self.screen = Screen::Review(menu);
+        self.screen = Screen::Preview(menu);
     }
 
     fn summary_menu(m: &Messages) -> Screen {
@@ -246,7 +256,7 @@ impl PhotoWizard {
         match Writer::start(ctx, plan.clone(), Arc::default()) {
             Ok(job) => self.screen = Screen::Writing(Writing::new(job)),
             Err(_) => {
-                self.review(&ctx.msgs);
+                self.preview(&ctx.msgs);
                 self.notice = Some(ctx.msgs.get("photo.worker").to_owned());
             }
         }
@@ -259,12 +269,12 @@ impl PhotoWizard {
                 match job.handle.take().unwrap().join() {
                     Ok(Ok(plan)) => {
                         self.plan = Some(Arc::new(plan));
-                        self.review(m);
+                        self.preview(m);
                     }
                     Ok(Err(error)) => {
                         match error {
                             PlanError::InvalidOutput | PlanError::SameDirectory => {
-                                self.output_field()
+                                self.settings_screen();
                             }
                             _ => self.source_field(),
                         }
@@ -301,14 +311,28 @@ impl PhotoWizard {
     }
 
     pub fn on_paste(&mut self, ctx: &Ctx, text: &str) -> Step {
-        if let Screen::Source(field) | Screen::Output(field) = &mut self.screen {
-            let text = text.trim_end_matches(['\n', '\r']);
-            if text.chars().any(char::is_control) {
-                self.notice = Some(ctx.msgs.get("photo.single").to_owned());
-            } else {
-                field.paste(text);
-                self.notice = None;
+        let text = text.trim_end_matches(['\n', '\r']);
+        match &mut self.screen {
+            Screen::Source(field) => {
+                if text.chars().any(char::is_control) {
+                    self.notice = Some(ctx.msgs.get("photo.single").to_owned());
+                } else {
+                    field.paste(text);
+                    self.notice = None;
+                }
             }
+            Screen::Settings(settings) => {
+                if text.chars().any(char::is_control) {
+                    self.notice = Some(ctx.msgs.get("photo.single").to_owned());
+                } else {
+                    settings.editing = true;
+                    settings.focus = Settings::OUTPUT;
+                    settings.custom_output = true;
+                    settings.output.paste(text);
+                    self.notice = None;
+                }
+            }
+            _ => {}
         }
         Step::stay()
     }
@@ -325,80 +349,45 @@ impl PhotoWizard {
                             self.output = None;
                         }
                         self.source = source;
-                        self.sizes(m);
+                        self.settings_screen();
                     } else {
                         self.notice = Some(m.get("photo.single").to_owned());
                     }
                 }
                 FieldKey::None => {}
             },
-            Screen::Output(field) => match field.on_key(key) {
-                FieldKey::Cancel if self.plan.is_some() => self.review(m),
-                FieldKey::Cancel => self.sizes(m),
-                FieldKey::Submit(value) => {
-                    if value.trim().is_empty() {
-                        self.output = None;
-                    } else if let Some(path) = field.literal().or_else(|| single_path(&value, true))
-                    {
-                        self.output = Some(path);
-                    } else {
-                        self.notice = Some(m.get("photo.single").to_owned());
-                        return Step::stay();
-                    }
-                    self.check(m);
-                }
-                FieldKey::None => {}
-            },
-            Screen::Size(menu) => match menu.on_key(key) {
-                Pick::Chose(i @ 0..=1) => {
-                    self.size = if i == 0 {
-                        Size::Original
-                    } else {
-                        Size::Max50Mp
-                    };
-                    self.check(m);
-                }
-                Pick::Back | Pick::Chose(2) => self.source_field(),
-                _ => {}
-            },
+            Screen::Settings(_) => self.settings_key(m, key),
             Screen::Reading(_) => {
                 if key.code == KeyCode::Esc {
-                    self.sizes(m);
+                    self.settings_screen();
                 }
             }
-            Screen::Review(menu) => {
+            Screen::Preview(menu) => {
                 let pick = menu.on_key(key);
                 let counts = self.plan().counts();
                 match pick {
-                    Pick::Back => self.sizes(m),
+                    Pick::Back => self.settings_screen(),
                     Pick::Chose(i) => match i + usize::from(counts.ready == 0) {
                         0 => {
-                            // Key repeats from the preceding screen must not authorize a write.
                             self.screen = Screen::Confirm(Menu::new(
                                 vec![
                                     Item::new(m.get("photo.back")),
                                     Item::new(process_label(m, self.plan())),
-                                    Item::new(m.get("photo.show_paths")),
                                 ],
                                 true,
                             ));
                         }
                         1 => self.screen = Screen::Details(0),
-                        2 => self.sizes(m),
-                        3 => self.output_field(),
-                        4 => self.source_field(),
-                        5 => self.check(m),
+                        2 => self.settings_screen(),
+                        3 => self.check(m),
                         _ => return Step::close(),
                     },
                     Pick::None => {}
                 }
             }
             Screen::Confirm(menu) => match menu.on_key(key) {
-                Pick::Back | Pick::Chose(0) => self.review(m),
+                Pick::Back | Pick::Chose(0) => self.preview(m),
                 Pick::Chose(1) => self.write(ctx),
-                Pick::Chose(2) => {
-                    return Step::print(text::locations(m, &self.source, self.plan().output()));
-                }
                 _ => {}
             },
             Screen::Details(at) => {
@@ -406,15 +395,11 @@ impl PhotoWizard {
                 let len = plan.entries().len();
                 match key.code {
                     KeyCode::Esc if self.report.is_some() => self.screen = Self::summary_menu(m),
-                    KeyCode::Esc => self.review(m),
+                    KeyCode::Esc => self.preview(m),
                     KeyCode::Up | KeyCode::Left => *at = (*at + len - 1) % len,
                     KeyCode::Down | KeyCode::Right => *at = (*at + 1) % len,
                     KeyCode::Home => *at = 0,
                     KeyCode::End => *at = len - 1,
-                    KeyCode::Enter => {
-                        let result = self.report.as_ref().map(|r| r.outcomes[*at]);
-                        return Step::print(vec![text::detail(m, &plan.entries()[*at], result)]);
-                    }
                     _ => {}
                 }
             }
@@ -431,6 +416,111 @@ impl PhotoWizard {
         }
         Step::stay()
     }
+
+    fn settings_key(&mut self, m: &Messages, key: KeyEvent) {
+        let Screen::Settings(settings) = &mut self.screen else {
+            return;
+        };
+        if settings.editing {
+            match settings.output.on_key(key) {
+                FieldKey::Cancel => {
+                    settings.editing = false;
+                    if settings.output.input.text().trim().is_empty() {
+                        settings.custom_output = false;
+                    }
+                }
+                FieldKey::Submit(value) => {
+                    if value.trim().is_empty() {
+                        settings.custom_output = false;
+                        settings.editing = false;
+                        self.output = None;
+                    } else if settings
+                        .output
+                        .literal()
+                        .or_else(|| single_path(&value, true))
+                        .is_some()
+                    {
+                        settings.custom_output = true;
+                        settings.editing = false;
+                    } else {
+                        self.notice = Some(m.get("photo.single").to_owned());
+                    }
+                }
+                FieldKey::None => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.source_field(),
+            KeyCode::Up => {
+                settings.focus = (settings.focus + Settings::ROWS - 1) % Settings::ROWS;
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                settings.focus = (settings.focus + 1) % Settings::ROWS;
+            }
+            KeyCode::Char('1') => {
+                settings.size_sel = Settings::ORIGINAL;
+                self.size = Size::Original;
+            }
+            KeyCode::Char('2') => {
+                settings.size_sel = Settings::LIMIT;
+                self.size = Size::Max50Mp;
+            }
+            KeyCode::Enter => match settings.focus {
+                Settings::ORIGINAL => {
+                    settings.size_sel = Settings::ORIGINAL;
+                    self.size = Size::Original;
+                    settings.focus = Settings::CONTINUE;
+                }
+                Settings::LIMIT => {
+                    settings.size_sel = Settings::LIMIT;
+                    self.size = Size::Max50Mp;
+                    settings.focus = Settings::CONTINUE;
+                }
+                Settings::OUTPUT => {
+                    settings.editing = true;
+                    if !settings.custom_output {
+                        settings.output = PathField::new("");
+                    }
+                }
+                Settings::CONTINUE => {
+                    let size_sel = settings.size_sel;
+                    let custom = settings.custom_output;
+                    let literal = settings.output.literal();
+                    let text = settings.output.input.text().to_string();
+                    self.size = if size_sel == Settings::LIMIT {
+                        Size::Max50Mp
+                    } else {
+                        Size::Original
+                    };
+                    if custom {
+                        if text.trim().is_empty() {
+                            self.output = None;
+                        } else if let Some(path) = literal.or_else(|| single_path(&text, true)) {
+                            self.output = Some(path);
+                        }
+                    } else {
+                        self.output = None;
+                    }
+                    self.check(m);
+                }
+                _ => self.source_field(),
+            },
+            _ => {}
+        }
+    }
+}
+
+fn default_output(source: &Path, size: Size) -> PathBuf {
+    let root = if source.is_file() {
+        source.parent().unwrap_or(source)
+    } else {
+        source
+    };
+    root.join(match size {
+        Size::Original => "Edited",
+        Size::Max50Mp => "Edited-50MP",
+    })
 }
 
 fn process_label(m: &Messages, plan: &Plan) -> String {
@@ -441,8 +531,6 @@ fn single_path(value: &str, new_folder: bool) -> Option<PathBuf> {
     if value.trim().is_empty() || value.chars().any(char::is_control) {
         return None;
     }
-    // Interpret terminal quoting before looking for a file whose name
-    // literally includes the quotes.
     let explicit = value.contains('"')
         || value.matches('\'').count() >= 2
         || value.starts_with("file://")
@@ -463,8 +551,6 @@ fn single_path(value: &str, new_folder: bool) -> Option<PathBuf> {
     {
         return Some(literal);
     }
-    // A terminal may append a space to a dropped path. Never redirect an
-    // existing name (even a dangling link) or a folder we might create.
     if !new_folder
         && literal.is_absolute()
         && let Some(source) = value.strip_suffix(' ')
