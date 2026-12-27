@@ -35,7 +35,8 @@
 "nav.help" = "Bantuan"
 "nav.about" = "Tentang"
 "nav.doctor" = "Dokter"
-"home.keys" = "↑↓ atau 1–7 pilih · Enter buka · / perintah · ? bantuan · Esc keluar"
+"home.keys" = "↑↓ pilih · Enter atau 1–7 buka · / perintah · ? bantuan · Esc keluar"
+"home.exit_again" = "Tekan Esc atau Ctrl+C sekali lagi untuk keluar"
 "page.keys" = "Esc kembali ke beranda"
 "workspace.home" = "Esc kembali"
 

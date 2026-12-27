@@ -48,7 +48,8 @@ enum Page {
 pub struct Workspace {
     page: Page,
     home: Menu,
-    command: Option<CommandState>,
+    command: CommandState,
+    command_open: bool,
     status: Option<(Tone, String)>,
     rain: Rain,
     tick: u64,
@@ -62,7 +63,8 @@ impl Workspace {
         let mut workspace = Workspace {
             page: Page::Home,
             home: home_menu(ctx),
-            command: None,
+            command: CommandState::default(),
+            command_open: false,
             status: None,
             rain: Rain::new(),
             tick: 0,
@@ -107,14 +109,14 @@ impl Workspace {
         }
         if let Page::Tool(dialog) = &mut self.page {
             let step = dialog.tick(ctx);
-            self.apply_step(step);
+            self.apply_step(ctx, step);
         }
     }
 
-    fn apply_step(&mut self, step: ui::Step) {
+    fn apply_step(&mut self, ctx: &Ctx, step: ui::Step) {
         self.absorb(step.print);
         if step.close {
-            self.page = Page::Home;
+            self.go_home(ctx);
         }
     }
 
@@ -141,40 +143,44 @@ impl Workspace {
     }
 
     fn open_tool(&mut self, ctx: &Ctx, open: Open) {
-        self.command = None;
+        self.command_open = false;
         self.page = Page::Tool(Dialog::open(ctx, open));
         self.status = None;
     }
 
     fn go_home(&mut self, ctx: &Ctx) {
         self.page = Page::Home;
+        let selected = self.home.selected;
         self.home = home_menu(ctx);
-        self.command = None;
+        self.home.selected = selected;
+        self.command_open = false;
     }
 
     pub fn on_paste(&mut self, ctx: &mut Ctx, text: &str) {
-        if let Some(command) = &mut self.command {
-            command.paste(text);
+        self.exit_armed_at = None;
+        if self.command_open {
+            self.command.paste(text);
             return;
         }
         if let Page::Tool(dialog) = &mut self.page {
             let step = dialog.on_paste(ctx, text);
-            self.apply_step(step);
+            self.apply_step(ctx, step);
         }
     }
 
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> EventOut {
         let ctrl_c = ui::is_ctrl(&key, 'c');
-        if !ctrl_c {
+        let home_esc = matches!(self.page, Page::Home) && key.code == KeyCode::Esc;
+        if !ctrl_c && !home_esc {
             self.exit_armed_at = None;
         }
 
-        if let Some(command) = &mut self.command {
-            match command.on_key(key) {
+        if self.command_open {
+            match self.command.on_key(key) {
                 Action::None => return EventOut::None,
                 Action::Exit => return EventOut::Exit,
                 Action::Run(line) => {
-                    self.command = None;
+                    self.command_open = false;
                     if line.is_empty() {
                         return EventOut::None;
                     }
@@ -183,21 +189,11 @@ impl Workspace {
             }
         }
 
-        if ctrl_c {
-            if let Page::Tool(dialog) = &mut self.page {
-                let step = dialog.on_key(ctx, key);
-                let close = step.close;
-                self.apply_step(step);
-                if close {
-                    return EventOut::None;
-                }
-                return EventOut::None;
-            }
+        if (ctrl_c || home_esc) && !matches!(self.page, Page::Tool(_)) {
             if self.exit_armed() {
                 return EventOut::Exit;
             }
             self.exit_armed_at = Some(Instant::now());
-            self.status = Some((Tone::Warn, ctx.msgs.get("shell.exit_again").to_string()));
             return EventOut::None;
         }
 
@@ -205,9 +201,8 @@ impl Workspace {
             && !matches!(self.page, Page::Tool(_))
             && key.modifiers == KeyModifiers::NONE
         {
-            let mut state = CommandState::default();
-            state.on_key(key);
-            self.command = Some(state);
+            self.command.on_key(key);
+            self.command_open = true;
             return EventOut::None;
         }
 
@@ -225,44 +220,18 @@ impl Workspace {
                 EventOut::None
             }
             Page::Tool(dialog) => {
-                if key.code == KeyCode::Esc && !dialog.busy() {
-                    // Let the tool walk back first; it closes from its first screen.
-                }
                 let step = dialog.on_key(ctx, key);
-                self.apply_step(step);
+                self.apply_step(ctx, step);
                 EventOut::None
             }
         }
     }
 
     fn home_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> EventOut {
-        match self.home.on_key(key) {
-            Pick::Chose(i) => {
-                self.activate_home(ctx, i);
-                EventOut::None
-            }
-            Pick::Back => {
-                if self.exit_armed() {
-                    EventOut::Exit
-                } else {
-                    self.exit_armed_at = Some(Instant::now());
-                    self.status = Some((Tone::Warn, ctx.msgs.get("shell.exit_again").to_string()));
-                    EventOut::None
-                }
-            }
-            Pick::None => {
-                if let KeyCode::Char(c) = key.code
-                    && c.is_ascii_digit()
-                {
-                    let i = (c as usize).wrapping_sub('1' as usize);
-                    if i < self.home.items.len() {
-                        self.home.selected = i;
-                        self.activate_home(ctx, i);
-                    }
-                }
-                EventOut::None
-            }
+        if let Pick::Chose(i) = self.home.on_key(key) {
+            self.activate_home(ctx, i);
         }
+        EventOut::None
     }
 
     fn activate_home(&mut self, ctx: &mut Ctx, i: usize) {
@@ -284,7 +253,11 @@ impl Workspace {
             Outcome::Show(output) => {
                 let name = line.trim_start().trim_start_matches('/');
                 let name = name.split_whitespace().next().unwrap_or("");
-                match name {
+                match name.to_ascii_lowercase().as_str() {
+                    "settings" => {
+                        self.go_home(ctx);
+                        self.absorb(output);
+                    }
                     "help" | "" => self.page = Page::Help,
                     "about" => self.page = Page::About,
                     "doctor" => self.page = Page::Doctor(output),
@@ -328,8 +301,8 @@ impl Workspace {
                 view.draw_area(frame, chrome.content, &s, chrome.compact);
             }
         }
-        if let Some(command) = &self.command {
-            draw_command(frame, chrome.content, command, ctx, &s);
+        if self.command_open {
+            draw_command(frame, chrome.content, &self.command, ctx, &s);
         }
         let (status, warn) = self.status_line(ctx);
         if !chrome.compact {
@@ -372,7 +345,7 @@ impl Workspace {
     }
 
     fn footer_keys(&self, ctx: &Ctx) -> String {
-        if self.command.is_some() {
+        if self.command_open {
             return ctx.msgs.get("shell.hint").to_string();
         }
         match &self.page {
@@ -387,7 +360,12 @@ impl Workspace {
 
     fn status_line(&self, ctx: &Ctx) -> (String, bool) {
         if self.exit_armed() {
-            return (ctx.msgs.get("shell.exit_again").to_string(), true);
+            let hint = if matches!(self.page, Page::Home) {
+                "home.exit_again"
+            } else {
+                "shell.exit_again"
+            };
+            return (ctx.msgs.get(hint).to_string(), true);
         }
         match &self.status {
             Some((tone, text)) => (text.clone(), matches!(tone, Tone::Warn | Tone::Fail)),
@@ -451,7 +429,7 @@ fn output_view(ctx: &Ctx, title_key: &str, output: Output, s: &Styles) -> View {
         })
         .collect();
     View {
-        title: ctx.msgs.get(title_key).into(),
+        title: ctx.msgs.fmt(title_key, &[("version", VERSION)]),
         body,
         keys: ctx.msgs.get("page.keys").into(),
         cursor: None,
@@ -508,6 +486,7 @@ mod tests {
     use super::*;
     use crate::ui::tests::key;
 
+    mod navigation;
     mod photo;
 
     fn ctx() -> Ctx {

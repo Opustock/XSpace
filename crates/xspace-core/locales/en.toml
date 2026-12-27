@@ -35,7 +35,8 @@
 "nav.help" = "Help"
 "nav.about" = "About"
 "nav.doctor" = "Doctor"
-"home.keys" = "↑↓ or 1–7 pick · Enter open · / command · ? help · Esc leave"
+"home.keys" = "↑↓ pick · Enter or 1–7 open · / command · ? help · Esc leave"
+"home.exit_again" = "Press Esc or Ctrl+C again to exit"
 "page.keys" = "Esc back to home"
 "workspace.home" = "Esc back"
 
