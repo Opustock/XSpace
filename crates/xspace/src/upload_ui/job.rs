@@ -26,10 +26,31 @@ const WAIT: Duration = Duration::from_millis(150);
 
 pub(super) struct Job {
     done: mpsc::Receiver<Apply>,
+    wait_notice: String,
+    finished: bool,
     started: Instant,
     /// Only a job that changes nothing on disk can be dropped, with Esc. It
     /// is told to stop through this flag, and what it found is never applied.
     pub(super) stop: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Relaxed);
+        } else {
+            // On terminal failure the record worker must finish, but its
+            // continuation must not start more work on a closing workspace.
+            if matches!(self.done.recv_timeout(WAIT), Err(RecvTimeoutError::Timeout)) {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{}", self.wait_notice);
+                let _ = self.done.recv();
+            }
+        }
+    }
 }
 
 impl UploadWizard {
@@ -58,6 +79,8 @@ impl UploadWizard {
         });
         self.job = Some(Job {
             done: rx,
+            wait_notice: ctx.msgs.get("shell.wait_record").to_owned(),
+            finished: false,
             started: Instant::now(),
             stop,
         });
@@ -66,12 +89,16 @@ impl UploadWizard {
 
     /// Applies what the job found, if it comes within `wait`.
     pub(super) fn finish(&mut self, ctx: &Ctx, wait: Duration) -> Step {
-        let Some(job) = &self.job else {
+        let Some(job) = &mut self.job else {
             return Step::stay();
         };
         match job.done.recv_timeout(wait) {
             Ok(apply) => {
+                job.finished = true;
                 self.job = None;
+                if ctx.shutdown.requested() {
+                    return Step::close();
+                }
                 apply(self, ctx)
             }
             Err(RecvTimeoutError::Timeout) => Step::stay(),
@@ -91,10 +118,7 @@ impl UploadWizard {
 
     /// While a job runs, the only key is Esc, for a job that can be dropped.
     pub(super) fn job_key(&mut self, key: KeyEvent) -> Step {
-        if key.code == KeyCode::Esc
-            && let Some(stop) = self.job.as_ref().and_then(|job| job.stop.as_ref())
-        {
-            stop.store(true, Ordering::Relaxed);
+        if key.code == KeyCode::Esc && self.job.as_ref().is_some_and(|job| job.stop.is_some()) {
             self.job = None;
         }
         Step::stay()
@@ -157,5 +181,54 @@ impl UploadWizard {
                 Step::stay()
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_while_waiting_never_applies_the_completed_job() {
+        let ctx = Ctx::new(None, Some("en_US".into()), None);
+        let mut wizard = UploadWizard::new(&ctx, "");
+        ctx.shutdown.request();
+        let step = wizard.start(&ctx, None, || {
+            Box::new(|_, _| panic!("applied after shutdown"))
+        });
+        assert!(step.close);
+        assert!(!wizard.busy());
+    }
+
+    #[test]
+    fn shutdown_waits_for_record_work_without_applying_its_result() {
+        let (send, done) = mpsc::sync_channel(0);
+        let job = Job {
+            done,
+            wait_notice: String::new(),
+            finished: false,
+            started: Instant::now(),
+            stop: None,
+        };
+        let worker = std::thread::spawn(move || {
+            send.send(Box::new(|_, _| panic!("must not run on shutdown")))
+                .is_ok()
+        });
+        drop(job);
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn shutdown_cancels_a_read_instead_of_waiting_for_it() {
+        let (_send, done) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        drop(Job {
+            done,
+            wait_notice: String::new(),
+            finished: false,
+            started: Instant::now(),
+            stop: Some(stop.clone()),
+        });
+        assert!(stop.load(Ordering::Relaxed));
     }
 }

@@ -107,6 +107,18 @@ fn review_and_confirmation_keep_both_paths_counts_and_warnings_above_the_menu() 
 }
 
 #[test]
+fn shutdown_before_a_queued_confirmation_does_not_start_a_writer() {
+    let mut c = ctx();
+    let (_temp, dir) = batch();
+    let mut ws = settings(&mut c, &dir);
+    press(&mut ws, &mut c, &[Enter, Enter, Down]);
+    c.shutdown.request();
+    ws.on_key(&mut c, key(Enter));
+    assert!(!ws.busy());
+    assert!(!dir.join("Edited").exists());
+}
+
+#[test]
 fn a_missing_source_does_not_produce_a_success_banner() {
     let mut c = ctx();
     let (_temp, dir) = batch();

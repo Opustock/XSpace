@@ -9,6 +9,8 @@
 "shell.welcome" = "Pick a tool, or type / for a command."
 "shell.hint" = "/ commands · Tab complete · Ctrl+C to exit"
 "shell.exit_again" = "Press Ctrl+C again to exit"
+"shell.interrupted" = "The terminal session was interrupted."
+"shell.wait_record" = "Waiting for the upload record to finish before exiting…"
 "shell.not_command" = "Commands start with /. Type /help to see them."
 "shell.unknown" = "There's no /{name} command. Type /help to see them."
 "shell.needs_terminal" = "The interactive shell needs a terminal. Run a command instead:"

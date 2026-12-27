@@ -103,6 +103,9 @@ pub fn prepare(ctx: &Ctx, plan: &Plan) -> Result<Ready, (Output, u8)> {
     check_accounts(ctx, agencies.clone()).map_err(|why| (vec![out(Tone::Fail, why)], 2))?;
     let mut targets = BTreeMap::new();
     for agency in agencies {
+        if ctx.shutdown.requested() {
+            return Err((vec![out(Tone::Fail, m.get("shell.interrupted"))], 1));
+        }
         let target = accounts::target(ctx, agency).map_err(|(mut why, rc)| {
             if rc == 1 {
                 why.push(out(Tone::Dim, m.get("upload.store_hint")));
@@ -124,6 +127,9 @@ impl Ready {
         let batch = Batch::new(&plan);
         check_accounts(ctx, batch.destinations()).map_err(|why| (why, 1))?;
         let with_csv = matches!(plan.dreamstime_csv(), Ok(Some(_)));
+        if ctx.shutdown.requested() {
+            return Err((ctx.msgs.get("shell.interrupted").to_owned(), 1));
+        }
         let reserved = plan.reserve().map_err(|e| {
             if with_csv && e.kind() == std::io::ErrorKind::InvalidInput {
                 (ctx.msgs.get("upload.csv.changed").to_owned(), 2)
@@ -143,6 +149,9 @@ impl Ready {
         let run = reserved.run_id();
         // A reservation can take several disk writes, including a takeover.
         check_accounts(ctx, batch.destinations())?;
+        if ctx.shutdown.requested() {
+            return Err(ctx.msgs.get("shell.interrupted").to_owned());
+        }
         let running = reserved
             .start(self.trust, self.targets, self.options)
             .map_err(|e| record_error(&ctx.msgs, &e).to_owned())?;

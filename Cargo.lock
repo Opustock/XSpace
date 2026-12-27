@@ -4182,6 +4182,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "signal-hook",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",

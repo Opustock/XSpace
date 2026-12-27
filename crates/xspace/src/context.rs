@@ -18,6 +18,8 @@ use xspace_core::{
 use xspace_upload::check::Trust;
 
 pub struct Ctx {
+    /// Only the interactive shell installs signal listeners.
+    pub shutdown: crate::shell::Shutdown,
     /// XSpace's folder, or None when the system has none.
     pub dir: Option<PathBuf>,
     pub config: Config,
@@ -67,6 +69,7 @@ impl Ctx {
         let setting = lang_override.unwrap_or(config.language);
         let msgs = Messages::new(Lang::resolve(setting, locale.as_deref()));
         Ctx {
+            shutdown: Default::default(),
             dir,
             config,
             config_status,

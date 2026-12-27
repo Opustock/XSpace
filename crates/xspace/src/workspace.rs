@@ -107,11 +107,16 @@ impl Workspace {
     }
 
     pub fn poll_background(&mut self, ctx: &mut Ctx) {
+        if ctx.shutdown.requested() {
+            return;
+        }
         if let Some(said) = self.check.as_ref().and_then(|c| c.poll(ctx)) {
             self.check = None;
             self.absorb(said);
         }
-        if let Page::Tool(dialog) = &mut self.page {
+        if let Page::Tool(dialog) = &mut self.page
+            && !ctx.shutdown.requested()
+        {
             let step = dialog.tick(ctx);
             self.apply_step(ctx, step);
         }

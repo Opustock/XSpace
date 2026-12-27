@@ -12,6 +12,7 @@ All notable changes to XSpace are recorded here. The format follows
 - Doctor checks each folder once per visit without replacing an existing file.
 - The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.
 - Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
+- On macOS and Linux, interrupting the shell restores the terminal and lets active workers clean up.
 - The home screen and processing states use a light Matrix-style rain and ASCII branding that stay out of the way of the text.
 
 ## [0.3.1] - 2026-12-27

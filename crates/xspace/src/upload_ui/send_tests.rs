@@ -100,6 +100,54 @@ fn logs(t: &TempDir) -> String {
 }
 
 #[test]
+fn a_shutdown_before_upload_keeps_passwords_closed() {
+    let t = TempDir::new();
+    t.write("batch/test.mp4", b"video");
+    let mut ctx = context(&t, 1, "en_US");
+    let plan = review(&ctx, &t).plan.unwrap();
+    ctx.store = Box::new(NoRead);
+    ctx.shutdown.request();
+    let (why, _) = send::prepare(&ctx, &plan).err().unwrap();
+    assert_eq!(why[0].text, ctx.msgs.get("shell.interrupted"));
+}
+
+#[test]
+fn a_shutdown_after_password_lookup_prevents_reservation() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/test.mp4", b"video");
+    let ctx = context(&t, server.port, "en_US");
+    let mut w = review(&ctx, &t);
+    let plan = w.plan.take().unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    ctx.shutdown.request();
+    let Err((why, _)) = ready.start(&ctx, plan) else {
+        panic!("started despite shutdown");
+    };
+    assert_eq!(why, ctx.msgs.get("shell.interrupted"));
+    assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+    assert!(server.state().files.is_empty());
+}
+
+#[test]
+fn a_shutdown_during_reservation_leaves_the_file_pending() {
+    let (_runtime, server) = local(SftpBehavior::default());
+    let t = TempDir::new();
+    t.write("batch/test.mp4", b"video");
+    let ctx = context(&t, server.port, "en_US");
+    let plan = review(&ctx, &t).plan.unwrap();
+    let ready = send::prepare(&ctx, &plan).unwrap();
+    let batch = send::Batch::new(&plan);
+    let reserved = plan.reserve().unwrap();
+    ctx.shutdown.request();
+    let why = ready.launch(&ctx, batch, reserved).err().unwrap();
+    assert_eq!(why, ctx.msgs.get("shell.interrupted"));
+    assert_eq!(server.state().logins, 0);
+    let record = Records::new(&t.0).unfinished().unwrap().remove(0);
+    assert_eq!(record.files()["adobe"][0].status, Status::Pending);
+}
+
+#[test]
 fn sending_draws_progress_then_prints_the_same_summary_once() {
     let (_runtime, server) = local(SftpBehavior::default());
     for (lang, sending, finished, counts, name) in [

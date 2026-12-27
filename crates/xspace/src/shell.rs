@@ -295,64 +295,78 @@ impl Drop for Guard {
     }
 }
 
-#[cfg(unix)]
-fn install_signals() {
-    extern "C" fn handle(_: libc::c_int) {
-        restore();
-        unsafe { libc::_exit(1) };
+/// Latch the first signal so checking it at a write boundary cannot consume
+/// the event the shell needs to exit. Further signals must not cut off cleanup.
+#[derive(Default)]
+pub struct Shutdown {
+    requested: std::cell::Cell<bool>,
+    #[cfg(unix)]
+    signals: std::cell::RefCell<Option<signal_hook::iterator::Signals>>,
+}
+
+impl Shutdown {
+    #[cfg(unix)]
+    fn listen(&self, signals: &[libc::c_int]) -> io::Result<()> {
+        *self.signals.borrow_mut() = Some(signal_hook::iterator::Signals::new(signals)?);
+        Ok(())
     }
-    unsafe {
-        libc::signal(libc::SIGTERM, handle as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGHUP, handle as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handle as *const () as libc::sighandler_t);
+
+    fn signalled(&self) -> bool {
+        #[cfg(unix)]
+        return self
+            .signals
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|s| s.pending().next().is_some());
+        #[cfg(not(unix))]
+        false
+    }
+
+    pub fn requested(&self) -> bool {
+        if !self.requested.get() && self.signalled() {
+            self.requested.set(true);
+        }
+        self.requested.get()
+    }
+
+    #[cfg(test)]
+    pub fn request(&self) {
+        self.requested.set(true);
     }
 }
 
-#[cfg(not(unix))]
-fn install_signals() {}
-
 pub fn run(ctx: &mut Ctx) -> io::Result<()> {
+    #[cfg(unix)]
+    ctx.shutdown
+        .listen(&[libc::SIGTERM, libc::SIGHUP, libc::SIGINT])?;
+
     let color = output::color_enabled(true);
+    // Restore the terminal before waiting for writers and transfers to stop.
+    let mut workspace = Workspace::new(ctx);
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::SeqCst);
-    let entered = execute!(
+    let _guard = Guard;
+    execute!(
         io::stdout(),
         EnterAlternateScreen,
         EnableBracketedPaste,
         Hide
-    );
-    if entered.is_err() {
-        restore();
-        return entered;
-    }
-    install_signals();
-    let _guard = Guard;
-    run_loop(ctx, color)
-}
-
-fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
+    )?;
     let mut term: Term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut workspace = Workspace::new(ctx);
     loop {
+        check_shutdown(ctx)?;
         let size = term.size()?;
         workspace.tick_anim(Rect::new(0, 0, size.width, size.height));
         term.draw(|frame| workspace.render(frame, ctx, color))?;
 
-        let wait = if workspace.animating() {
-            Duration::from_millis(80)
-        } else {
-            Duration::from_millis(250)
-        };
-        while !event::poll(wait)? {
-            if workspace.busy() || workspace.animating() {
-                break;
-            }
-        }
+        let ready = wait_for_input(ctx, &workspace, event::poll)?;
         workspace.poll_background(ctx);
-        if !event::poll(Duration::ZERO)? {
+        if !ready {
             continue;
         }
-        match event::read()? {
+        let event = event::read()?;
+        check_shutdown(ctx)?;
+        match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 if workspace.on_key(ctx, key) == EventOut::Exit {
                     break;
@@ -365,6 +379,36 @@ fn run_loop(ctx: &mut Ctx, color: bool) -> io::Result<()> {
     }
     term.clear()?;
     Ok(())
+}
+
+fn check_shutdown(ctx: &Ctx) -> io::Result<()> {
+    if ctx.shutdown.requested() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            ctx.msgs.get("shell.interrupted").to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn wait_for_input(
+    ctx: &Ctx,
+    workspace: &Workspace,
+    mut poll: impl FnMut(Duration) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let animated = workspace.animating();
+    let wait = Duration::from_millis(if animated { 80 } else { 250 });
+    check_shutdown(ctx)?;
+    loop {
+        let ready = poll(wait);
+        // Do not apply a finished background job or a queued confirmation
+        // after a signal. All I/O and cleanup run on the normal return path.
+        check_shutdown(ctx)?;
+        let ready = ready?;
+        if ready || animated || workspace.busy() {
+            return Ok(ready);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -517,6 +561,41 @@ mod tests {
         }
         let ctx = Ctx::new(None, Some("id_ID".into()), None);
         assert!(screen(&State::default(), &ctx).contains("untuk keluar"));
+    }
+
+    #[test]
+    fn a_pending_shutdown_never_waits_for_another_key() {
+        let ctx = Ctx::new(None, Some("id_ID".into()), None);
+        let ws = Workspace::new(&ctx);
+        ctx.shutdown.request();
+        let error = wait_for_input(&ctx, &ws, |_| panic!("polled after shutdown")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(error.to_string(), ctx.msgs.get("shell.interrupted"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_during_an_idle_poll_takes_priority_over_a_queued_key() {
+        use signal_hook::low_level::raise;
+        for ready in [false, true] {
+            let mut ctx = Ctx::new(None, Some("en_US".into()), None);
+            ctx.shutdown.listen(&[libc::SIGUSR1]).unwrap();
+            let mut ws = Workspace::new(&ctx);
+            ws.on_key(&mut ctx, key(KeyCode::Char('?')));
+            assert!(!ws.animating() && !ws.busy());
+            let mut polls = 0;
+            let result = wait_for_input(&ctx, &ws, |_| {
+                polls += 1;
+                assert_eq!(polls, 1);
+                raise(libc::SIGUSR1)?;
+                Ok(ready)
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert!(ctx.shutdown.requested());
+            assert!(!ctx.shutdown.signalled());
+            raise(libc::SIGUSR1).unwrap();
+            assert!(ctx.shutdown.signalled());
+        }
     }
 
     #[test]

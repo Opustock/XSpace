@@ -9,6 +9,8 @@
 "shell.welcome" = "Pilih tool, atau ketik / untuk perintah."
 "shell.hint" = "/ perintah · Tab lengkapi · Ctrl+C untuk keluar"
 "shell.exit_again" = "Tekan Ctrl+C sekali lagi untuk keluar"
+"shell.interrupted" = "Sesi terminal terputus."
+"shell.wait_record" = "Menunggu pencatatan upload selesai sebelum keluar…"
 "shell.not_command" = "Perintah diawali /. Ketik /help untuk melihat daftarnya."
 "shell.unknown" = "Tidak ada perintah /{name}. Ketik /help untuk melihat daftarnya."
 "shell.needs_terminal" = "Shell interaktif butuh terminal. Jalankan salah satu perintah ini:"

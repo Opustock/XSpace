@@ -243,11 +243,12 @@ impl PhotoWizard {
     }
 
     fn write(&mut self, ctx: &Ctx) {
-        let plan = self.plan.as_ref().unwrap();
-        if plan.counts().ready == 0 {
+        let plan = self.plan.as_ref().unwrap().clone();
+        let stop = Arc::default();
+        if plan.counts().ready == 0 || ctx.shutdown.requested() {
             return;
         }
-        match Writer::start(ctx, plan.clone(), Arc::default()) {
+        match Writer::start(ctx, plan, stop) {
             Ok(job) => self.screen = Screen::Writing(Writing::new(job)),
             Err(_) => {
                 self.preview(&ctx.msgs);

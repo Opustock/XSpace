@@ -48,6 +48,9 @@ impl UploadWizard {
                 self.screen = Screen::Sending;
             }
             Err((why, _)) => {
+                if ctx.shutdown.requested() {
+                    return Step::close();
+                }
                 let mut lines = vec![out(Tone::Fail, why)];
                 // A changed reservation needs a new review, never an automatic retry.
                 if self.task.is_some() {
