@@ -79,10 +79,8 @@ impl Writing {
 /// Settings: size, output folder, then Continue or Back.
 struct Settings {
     size_sel: usize,
-    output: PathField,
+    draft: Option<PathField>,
     focus: usize,
-    editing: bool,
-    custom_output: bool,
 }
 
 impl Settings {
@@ -177,18 +175,11 @@ impl PhotoWizard {
 
     fn settings_screen(&mut self) {
         self.plan = None;
-        let shown = self.output.clone().unwrap_or_else(|| self.default_output());
-        let mut settings = Settings {
+        self.screen = Screen::Settings(Settings {
             size_sel: usize::from(self.size == Size::Max50Mp),
-            output: PathField::from_path(&shown),
+            draft: None,
             focus: Settings::CONTINUE,
-            editing: false,
-            custom_output: self.output.is_some(),
-        };
-        if !settings.custom_output {
-            settings.output = PathField::new("");
-        }
-        self.screen = Screen::Settings(settings);
+        });
     }
 
     fn check(&mut self, m: &Messages) {
@@ -325,10 +316,11 @@ impl PhotoWizard {
                 if text.chars().any(char::is_control) {
                     self.notice = Some(ctx.msgs.get("photo.single").to_owned());
                 } else {
-                    settings.editing = true;
                     settings.focus = Settings::OUTPUT;
-                    settings.custom_output = true;
-                    settings.output.paste(text);
+                    settings
+                        .draft
+                        .get_or_insert_with(|| PathField::new(""))
+                        .paste(text);
                     self.notice = None;
                 }
             }
@@ -421,30 +413,20 @@ impl PhotoWizard {
         let Screen::Settings(settings) = &mut self.screen else {
             return;
         };
-        if settings.editing {
-            match settings.output.on_key(key) {
-                FieldKey::Cancel => {
-                    settings.editing = false;
-                    if settings.output.input.text().trim().is_empty() {
-                        settings.custom_output = false;
-                    }
-                }
+        if let Some(field) = &mut settings.draft {
+            match field.on_key(key) {
+                FieldKey::Cancel => settings.draft = None,
                 FieldKey::Submit(value) => {
-                    if value.trim().is_empty() {
-                        settings.custom_output = false;
-                        settings.editing = false;
-                        self.output = None;
-                    } else if settings
-                        .output
-                        .literal()
-                        .or_else(|| single_path(&value, true))
-                        .is_some()
+                    self.output = if value.trim().is_empty() {
+                        None
+                    } else if let Some(path) = field.literal().or_else(|| single_path(&value, true))
                     {
-                        settings.custom_output = true;
-                        settings.editing = false;
+                        Some(path)
                     } else {
                         self.notice = Some(m.get("photo.single").to_owned());
-                    }
+                        return;
+                    };
+                    settings.draft = None;
                 }
                 FieldKey::None => {}
             }
@@ -478,32 +460,13 @@ impl PhotoWizard {
                     settings.focus = Settings::CONTINUE;
                 }
                 Settings::OUTPUT => {
-                    settings.editing = true;
-                    if !settings.custom_output {
-                        settings.output = PathField::new("");
-                    }
+                    settings.draft = Some(
+                        self.output
+                            .as_deref()
+                            .map_or_else(|| PathField::new(""), PathField::from_path),
+                    );
                 }
-                Settings::CONTINUE => {
-                    let size_sel = settings.size_sel;
-                    let custom = settings.custom_output;
-                    let literal = settings.output.literal();
-                    let text = settings.output.input.text().to_string();
-                    self.size = if size_sel == Settings::LIMIT {
-                        Size::Max50Mp
-                    } else {
-                        Size::Original
-                    };
-                    if custom {
-                        if text.trim().is_empty() {
-                            self.output = None;
-                        } else if let Some(path) = literal.or_else(|| single_path(&text, true)) {
-                            self.output = Some(path);
-                        }
-                    } else {
-                        self.output = None;
-                    }
-                    self.check(m);
-                }
+                Settings::CONTINUE => self.check(m),
                 _ => self.source_field(),
             },
             _ => {}

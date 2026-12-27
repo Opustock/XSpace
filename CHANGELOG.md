@@ -7,7 +7,8 @@ All notable changes to XSpace are recorded here. The format follows
 ## [Unreleased]
 
 - The interactive shell is a full-screen workspace: home, Photo, Upload, Accounts, Settings and Help share one layout, keys and status line.
-- `/photo` walks through choosing photos, size and folder, a preview, then confirmation, with progress and results on the same screen.
+- `/photo` keeps the output folder and metadata warnings visible before confirmation, and Esc discards folder edits.
+- Photo results no longer say copies are ready when processing stops or fails.
 - The home screen and processing states use a light Matrix-style rain and ASCII branding that stay out of the way of the text.
 
 ## [0.3.1] - 2026-12-27

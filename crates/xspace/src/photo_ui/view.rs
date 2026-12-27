@@ -81,34 +81,30 @@ impl PhotoWizard {
                 view.body.push(Line::raw(""));
                 view.body
                     .push(Line::styled(m.get("photo.size").to_owned(), s.selected()));
-                view.body.extend(size_lines(m, s, settings, width));
+                let sizes = view.body.len();
+                view.body.extend(size_lines(m, s, settings));
                 view.body
                     .push(Line::styled(m.get("photo.limit_hint").to_owned(), s.dim));
                 view.body.push(Line::raw(""));
                 view.body
                     .push(Line::styled(m.get("photo.output").to_owned(), s.selected()));
-                let dest = if settings.custom_output {
-                    settings.output.input.text().to_string()
-                } else {
-                    text::path(&self.default_output())
-                };
+                let output_row = view.body.len();
                 let mark = if settings.focus == Settings::OUTPUT {
                     "› "
                 } else {
                     "  "
                 };
-                if settings.editing {
-                    let (lines, cursor) = settings.output.lines(s, width, m.get("photo.output"));
+                if let Some(field) = &settings.draft {
+                    let (lines, cursor) = field.lines(s, width, m.get("photo.output"));
                     let start = view.body.len() as u16;
                     view.body.extend(lines);
                     view.cursor = Some((start, cursor));
                     view.keys = m.get("photo.keys.path").into();
                 } else {
-                    let shown = if dest.is_empty() {
-                        text::path(&self.default_output())
-                    } else {
-                        dest
-                    };
+                    let shown = self
+                        .output
+                        .as_deref()
+                        .map_or_else(|| text::path(&self.default_output()), text::path);
                     view.body.push(Line::styled(
                         format!("{mark}{}", ui::fit_left(&shown, width.saturating_sub(2))),
                         if settings.focus == Settings::OUTPUT {
@@ -128,6 +124,7 @@ impl PhotoWizard {
                         s.dim,
                     ));
                     view.body.push(Line::raw(""));
+                    let continue_row = view.body.len();
                     let cont = settings.focus == Settings::CONTINUE;
                     let back = settings.focus == Settings::BACK;
                     view.body.push(Line::styled(
@@ -150,7 +147,12 @@ impl PhotoWizard {
                             Default::default()
                         },
                     ));
-                    view.focus = Some(settings.focus as u16 + 4);
+                    view.focus = Some(match settings.focus {
+                        Settings::OUTPUT => output_row,
+                        Settings::CONTINUE => continue_row,
+                        Settings::BACK => continue_row + 1,
+                        index => sizes + index,
+                    } as u16);
                     view.keys = m.get("photo.keys.settings").into();
                 }
             }
@@ -194,29 +196,24 @@ impl PhotoWizard {
                         .into_iter()
                         .map(|o| line(s, o)),
                 );
-                view.body.push(Line::raw(""));
-                view.body
-                    .push(Line::styled(m.get("photo.files").to_owned(), s.selected()));
-                let room = width.saturating_sub(2);
-                for entry in plan.entries().iter().take(12) {
-                    let desc = text::description(m, entry, None);
-                    let name = ui::fit_left(&text::name(entry), room / 2);
-                    view.body.push(line(
-                        s,
-                        OutLine {
-                            tone: desc.tone,
-                            text: format!("{name}  {}", desc.text),
-                        },
-                    ));
-                }
-                if plan.entries().len() > 12 {
-                    view.body.push(Line::styled(
-                        m.fmt(
-                            "photo.more_files",
-                            &[("n", &m.count((plan.entries().len() - 12) as u64))],
-                        ),
-                        s.dim,
-                    ));
+                // At 80×24 the workspace leaves 17 body rows. Keep the paths and
+                // warnings above the menu; Details already lists every file.
+                if !confirming && let Some(first) = plan.entries().first() {
+                    let label = m.get("photo.files");
+                    let name = ui::fit_left(
+                        &text::name(first),
+                        width.saturating_sub(ui::width(label) + 2),
+                    );
+                    view.body.push(Line::raw(format!("{label}: {name}")));
+                    if plan.entries().len() > 1 {
+                        view.body.push(Line::styled(
+                            m.fmt(
+                                "photo.more_files",
+                                &[("n", &m.count((plan.entries().len() - 1) as u64))],
+                            ),
+                            s.dim,
+                        ));
+                    }
                 }
                 if confirming {
                     let rejected = plan.counts().rejected;
@@ -227,8 +224,6 @@ impl PhotoWizard {
                     };
                     view.body.push(Line::raw(""));
                     view.body.push(Line::styled(question, s.warn));
-                    view.body
-                        .push(Line::styled(m.get("photo.safe").to_owned(), s.dim));
                 }
                 menu(&mut view, choices, s);
                 if confirming {
@@ -304,7 +299,14 @@ impl PhotoWizard {
                 let plan = self.plan();
                 let report = self.report.as_ref().unwrap();
                 view.title = m.get("photo.summary").into();
-                view.body.push(step_banner(m, "photo.steps.done", s));
+                let counts = text::Totals::new(plan, report);
+                let complete = report.stop.is_none()
+                    && counts.saved > 0
+                    && counts.failed == 0
+                    && counts.left == 0;
+                if complete {
+                    view.body.push(step_banner(m, "photo.steps.done", s));
+                }
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
                 view.body.extend(
@@ -322,9 +324,10 @@ impl PhotoWizard {
                         text::description(m, &plan.entries()[i], Some(report.outcomes[i])),
                     ));
                 }
-                view.body.push(Line::raw(""));
-                view.body
-                    .push(Line::styled(m.get("photo.done_hint").to_owned(), s.ok));
+                if complete {
+                    view.body
+                        .push(Line::styled(m.get("photo.done_hint").to_owned(), s.ok));
+                }
                 view.keys = m.get("photo.keys.close").into();
                 menu(&mut view, choices, s);
             }
@@ -336,7 +339,7 @@ impl PhotoWizard {
     }
 }
 
-fn size_lines(m: &Messages, s: &Styles, settings: &Settings, _width: usize) -> Vec<Line<'static>> {
+fn size_lines(m: &Messages, s: &Styles, settings: &Settings) -> Vec<Line<'static>> {
     let options = [
         (Settings::ORIGINAL, "photo.original"),
         (Settings::LIMIT, "photo.limit"),

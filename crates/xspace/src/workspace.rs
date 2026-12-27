@@ -485,7 +485,7 @@ fn draw_command(frame: &mut Frame, area: Rect, state: &CommandState, ctx: &Ctx, 
 
 /// Draw a workspace into a test terminal and return the screen as text.
 #[cfg(test)]
-pub fn drawn(workspace: &Workspace, ctx: &Ctx, cols: u16, rows: u16) -> String {
+pub fn drawn(workspace: &mut Workspace, ctx: &Ctx, cols: u16, rows: u16) -> String {
     use ratatui::{Terminal, backend::TestBackend};
     let mut term = Terminal::new(TestBackend::new(cols, rows)).unwrap();
     term.draw(|frame| workspace.render(frame, ctx, false))
@@ -509,6 +509,8 @@ mod tests {
     use super::*;
     use crate::ui::tests::key;
 
+    mod photo;
+
     fn ctx() -> Ctx {
         Ctx::new(None, Some("en_US".into()), None)
     }
@@ -518,14 +520,14 @@ mod tests {
         let mut ctx = ctx();
         let mut ws = Workspace::new(&ctx);
         ws.tick_anim(Rect::new(0, 0, 80, 24));
-        let home = drawn(&ws, &ctx, 80, 24);
+        let home = drawn(&mut ws, &ctx, 80, 24);
         assert!(home.contains("XSpace"), "{home}");
         assert!(home.contains("Photo"), "{home}");
         assert!(home.contains("Upload"), "{home}");
         assert!(home.contains("Settings"), "{home}");
         assert_eq!(ws.on_key(&mut ctx, key(KeyCode::Enter)), EventOut::None);
         assert_eq!(ws.tab(), Tab::Photo);
-        let photo = drawn(&ws, &ctx, 80, 24);
+        let photo = drawn(&mut ws, &ctx, 80, 24);
         assert!(
             photo.contains(ctx.msgs.get("photo.source_hint"))
                 || photo.contains(ctx.msgs.get("photo.step.source")),
@@ -543,7 +545,7 @@ mod tests {
         ws.on_key(&mut ctx, key(KeyCode::Char('h')));
         ws.on_key(&mut ctx, key(KeyCode::Enter));
         assert_eq!(ws.tab(), Tab::Help);
-        let help = drawn(&ws, &ctx, 80, 24);
+        let help = drawn(&mut ws, &ctx, 80, 24);
         assert!(help.contains("/photo"), "{help}");
         ws.on_key(&mut ctx, key(KeyCode::Esc));
         assert_eq!(ws.tab(), Tab::Home);
@@ -557,7 +559,7 @@ mod tests {
             for _ in 0..20 {
                 ws.tick_anim(Rect::new(0, 0, w, h));
             }
-            let _ = drawn(&ws, &ctx, w.max(1), h.max(1));
+            let _ = drawn(&mut ws, &ctx, w.max(1), h.max(1));
         }
     }
 
@@ -567,7 +569,7 @@ mod tests {
         let mut ws = Workspace::new(&ctx);
         for digit in ['1', '2', '3', '4'] {
             ws.on_key(&mut ctx, key(KeyCode::Char(digit)));
-            let screen = drawn(&ws, &ctx, 80, 24);
+            let screen = drawn(&mut ws, &ctx, 80, 24);
             assert!(screen.contains("XSpace"), "{screen}");
             assert!(screen.contains("Home"), "{screen}");
             ws.on_key(&mut ctx, key(KeyCode::Esc));

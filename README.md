@@ -93,7 +93,7 @@ version is out: it asks GitHub at most once a day, and `/settings` turns this of
 ## Preparing photos
 
 Open **Photo** from the home screen, or run `/photo`, and type, paste or drag in one JPEG or a folder. Subfolders stay
-out. Choose **Original dimensions** or **Up to 50 MP** and the output folder, then check the file list and counts.
+out. Choose **Original dimensions** or **Up to 50 MP** and the output folder, then check the paths and counts.
 **See the details** shows the dimensions and any problems per file. Choose **Process**, check the output path and
 confirm to create copies. Progress and results stay on the same screen. No account or upload is involved.
 
@@ -284,7 +284,7 @@ irm https://github.com/Opustock/XSpace/releases/latest/download/install.ps1 | ie
 ```
 
 Lalu buka terminal baru dan jalankan `xspace`. Bahasanya mengikuti sistemmu, dan bisa diganti lewat `/settings`.
-Dengan **Foto**, pilih satu JPEG atau folder tanpa subfolder, lalu ukuran dan folder hasil. Periksa daftar berkas,
+Dengan **Foto**, pilih satu JPEG atau folder tanpa subfolder, lalu ukuran dan folder hasil. Periksa jalur dan jumlah berkas,
 lalu konfirmasikan prosesnya. Salinan di `Edited/` atau `Edited-50MP/` hanya membawa profil sRGB, bukan metadata
 asli. Foto asli tetap dan hasil lama tidak ditimpa. Coba `xspace photo batch --dry-run` untuk melihat pratinjau
 tanpa membuat salinan. Lihat [batas dan izin folder](#preparing-photos).
