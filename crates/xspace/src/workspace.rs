@@ -95,6 +95,7 @@ impl Workspace {
 
     pub fn animating(&self) -> bool {
         (matches!(self.page, Page::Home) && self.details.is_none())
+            || (self.command_open && self.command.exit_armed())
             || matches!(&self.page, Page::Tool(dialog) if dialog.busy())
             || self.exit_armed()
     }
@@ -324,11 +325,14 @@ impl Workspace {
             keys = ctx.msgs.get("shell.hint").to_owned();
         }
         let (status, warn) = self.status_line(ctx);
-        if !chrome.compact || !status.is_empty() {
+        let reading = self.details.is_some() || matches!(self.page, Page::Info(_));
+        if !chrome.compact {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
-        }
-        if !chrome.compact || status.is_empty() {
             layout::draw_footer(frame, chrome.footer, &keys, &s);
+        } else if status.is_empty() || (reading && !self.exit_armed()) {
+            layout::draw_footer(frame, chrome.footer, &keys, &s);
+        } else {
+            layout::draw_status(frame, chrome.status, &status, warn, &s);
         }
     }
 

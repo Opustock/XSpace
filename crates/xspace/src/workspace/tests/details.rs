@@ -37,6 +37,16 @@ fn a_long_report_is_not_flattened_and_every_page_is_reachable() {
 }
 
 #[test]
+fn compact_help_keeps_its_keys_after_a_notice() {
+    let mut c = ctx();
+    let mut ws = Workspace::new(&c);
+    ws.run_line(&mut c, "/unknown");
+    ws.run_line(&mut c, "/help");
+    let screen = drawn(&mut ws, &c, 80, 11);
+    assert!(screen.contains(c.msgs.get("workspace.read_keys")));
+}
+
+#[test]
 fn about_wraps_the_whole_license_and_handles_resize() {
     for locale in ["en_US", "id_ID"] {
         let mut c = Ctx::new(None, Some(locale.into()), None);
