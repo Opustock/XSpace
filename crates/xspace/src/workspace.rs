@@ -41,7 +41,7 @@ enum Page {
     Home,
     Help,
     About,
-    Doctor,
+    Doctor(Output),
     Tool(Dialog),
 }
 
@@ -76,7 +76,7 @@ impl Workspace {
     pub fn tab(&self) -> Tab {
         match &self.page {
             Page::Home => Tab::Home,
-            Page::Help | Page::About | Page::Doctor => Tab::Help,
+            Page::Help | Page::About | Page::Doctor(_) => Tab::Help,
             Page::Tool(Dialog::Photo(_)) => Tab::Photo,
             Page::Tool(Dialog::Upload(_)) => Tab::Upload,
             Page::Tool(Dialog::Accounts(_)) => Tab::Accounts,
@@ -218,7 +218,7 @@ impl Workspace {
 
         match &mut self.page {
             Page::Home => self.home_key(ctx, key),
-            Page::Help | Page::About | Page::Doctor => {
+            Page::Help | Page::About | Page::Doctor(_) => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                     self.go_home(ctx);
                 }
@@ -273,7 +273,7 @@ impl Workspace {
             3 => self.open_tool(ctx, Open::Settings),
             4 => self.page = Page::Help,
             5 => self.page = Page::About,
-            6 => self.page = Page::Doctor,
+            6 => self.page = Page::Doctor(commands::doctor(ctx, true).0),
             _ => {}
         }
     }
@@ -287,7 +287,7 @@ impl Workspace {
                 match name {
                     "help" | "" => self.page = Page::Help,
                     "about" => self.page = Page::About,
-                    "doctor" => self.page = Page::Doctor,
+                    "doctor" => self.page = Page::Doctor(output),
                     _ => self.absorb(output),
                 }
                 EventOut::None
@@ -315,12 +315,11 @@ impl Workspace {
                 output_view(ctx, "about.title", commands::about(ctx), &s),
                 &s,
             ),
-            Page::Doctor => {
-                let (out, _) = commands::doctor(ctx, true);
+            Page::Doctor(out) => {
                 draw_page(
                     frame,
                     chrome.content,
-                    output_view(ctx, "nav.doctor", out, &s),
+                    output_view(ctx, "nav.doctor", out.clone(), &s),
                     &s,
                 );
             }
@@ -378,7 +377,7 @@ impl Workspace {
         }
         match &self.page {
             Page::Home => ctx.msgs.get("home.keys").to_string(),
-            Page::Help | Page::About | Page::Doctor => ctx.msgs.get("page.keys").to_string(),
+            Page::Help | Page::About | Page::Doctor(_) => ctx.msgs.get("page.keys").to_string(),
             Page::Tool(dialog) => {
                 let view = dialog.view(ctx, &Styles::new(false), 80);
                 format!("{}  ·  {}", view.keys, ctx.msgs.get("workspace.home"))
@@ -513,6 +512,28 @@ mod tests {
 
     fn ctx() -> Ctx {
         Ctx::new(None, Some("en_US".into()), None)
+    }
+
+    #[test]
+    fn doctor_checks_once_on_open_not_on_redraw_or_resize() {
+        for from_home in [true, false] {
+            let temp = crate::ui::tests::TempDir::new();
+            let mut c = ctx();
+            let mut ws = Workspace::new(&c);
+            c.dir = Some(temp.0.clone());
+            c.store = Box::new(xspace_core::credentials::NoStore("test offline".into()));
+            if from_home {
+                ws.on_key(&mut c, key(KeyCode::Char('7')));
+            } else {
+                ws.run_line(&mut c, "/doctor");
+            }
+            assert!(drawn(&mut ws, &c, 160, 32).contains("test offline"));
+            let logs = xspace_core::paths::logs_dir(&temp.0);
+            std::fs::remove_dir(&logs).unwrap();
+            c.store = Box::new(xspace_core::credentials::MemoryStore::default());
+            assert!(drawn(&mut ws, &c, 150, 30).contains("test offline"));
+            assert!(!logs.exists());
+        }
     }
 
     #[test]

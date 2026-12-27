@@ -5,7 +5,7 @@
 //! The commands, shared by the shell (`/doctor`) and the command line
 //! (`xspace doctor`).
 
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 use serde_json::json;
 use xspace_core::{
@@ -161,9 +161,7 @@ fn os_name() -> &'static str {
 /// Writes and removes an empty file, which proves a folder can be written.
 fn probe_write(dir: &Path) -> io::Result<()> {
     paths::ensure_private_dir(dir)?;
-    let probe = dir.join(".xspace-write-check");
-    paths::write_private(&probe, b"")?;
-    fs::remove_file(probe)
+    tempfile::tempfile_in(dir).map(drop)
 }
 
 fn terminal_name() -> String {
@@ -291,7 +289,7 @@ pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
     }
 
     let store = credentials::store_name();
-    match credentials::probe() {
+    match credentials::probe(ctx.store.as_ref()) {
         StoreState::Available => {
             o.push(out(Tone::Ok, m.fmt("doctor.store_ok", &[("store", store)])))
         }
@@ -490,6 +488,16 @@ mod tests {
 
     fn text(o: &Output) -> String {
         o.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_write_check_never_replaces_an_existing_file() {
+        let dir = crate::ui::tests::TempDir::new();
+        let existing = dir.0.join(".xspace-write-check");
+        std::fs::write(&existing, b"keep").unwrap();
+        probe_write(&dir.0).unwrap();
+        assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+        assert_eq!(dir.0.read_dir().unwrap().count(), 1);
     }
 
     #[test]

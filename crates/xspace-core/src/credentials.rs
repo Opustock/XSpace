@@ -36,13 +36,10 @@ pub enum StoreState {
 
 /// Asks the store for an entry that is never created: "no such entry" means the
 /// store answers. Nothing is written, and no password is read.
-pub fn probe() -> StoreState {
-    match keyring::Entry::new(SERVICE, "xspace-doctor-probe") {
-        Err(err) => StoreState::Unavailable(err.to_string()),
-        Ok(entry) => match entry.get_password() {
-            Ok(_) | Err(keyring::Error::NoEntry) => StoreState::Available,
-            Err(err) => StoreState::Unavailable(err.to_string()),
-        },
+pub fn probe(store: &dyn Store) -> StoreState {
+    match store.has("xspace-doctor-probe") {
+        Ok(_) => StoreState::Available,
+        Err(error) => StoreState::Unavailable(error),
     }
 }
 
