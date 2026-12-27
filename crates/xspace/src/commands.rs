@@ -265,7 +265,13 @@ pub fn doctor(ctx: &Ctx, is_terminal: bool) -> (Output, usize) {
     ));
 
     if is_terminal {
-        let size = ratatui::crossterm::terminal::size()
+        // On Unix size() may spawn tput when there's no controlling TTY.
+        // A child can keep a concurrent upload's file locks alive until exec.
+        #[cfg(unix)]
+        let measured = ratatui::crossterm::terminal::window_size().map(|s| (s.columns, s.rows));
+        #[cfg(not(unix))]
+        let measured = ratatui::crossterm::terminal::size();
+        let size = measured
             .map(|(cols, rows)| format!("{cols}×{rows}"))
             .unwrap_or_else(|_| unknown.to_string());
         let term = terminal_name();
