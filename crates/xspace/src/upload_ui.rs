@@ -420,7 +420,7 @@ impl UploadWizard {
                 if matches!(plan.dreamstime_csv(), Ok(Some(_))) {
                     self.screen = Screen::Pair(0);
                 }
-                return Step::print(lines);
+                return Step::details(lines);
             }
             Pick::Chose(_) | Pick::Back => {
                 self.leave_review(ctx);
@@ -876,6 +876,7 @@ mod tests {
         assert!(text.contains("2. Dreamstime metadata"), "{text}");
         assert!(text.contains("3. See the details"), "{text}");
         let step = w.on_key(&ctx, key(KeyCode::Char('3')));
+        assert!(step.expand);
         let printed: Vec<_> = step.print.iter().map(|l| l.text.clone()).collect();
         assert!(
             printed.contains(&"under 4 MP".to_string())
@@ -1174,10 +1175,16 @@ mod tests {
             w.on_key(&ctx, key(KeyCode::Enter));
             assert!(drawn_history(&w, &ctx).contains(remaining));
             let detail = w.on_key(&ctx, key(KeyCode::Char('3')));
+            assert!(detail.expand);
             assert!(detail.print.iter().any(|l| l.text.contains("a.mp4")));
             for (choice, count) in [('1', 1), ('2', 2)] {
                 w.on_key(&ctx, key(KeyCode::Char(choice)));
-                assert_eq!(w.screen, Screen::Review);
+                assert_eq!(
+                    w.screen,
+                    Screen::Review,
+                    "{lang} choice {choice}: {:?}",
+                    w.notice
+                );
                 assert_eq!(w.plan.as_ref().unwrap().previews()[0].send.len(), count);
                 assert!(drawn_history(&w, &ctx).contains("Shutterstock"));
                 w.on_key(&ctx, key(KeyCode::Esc));

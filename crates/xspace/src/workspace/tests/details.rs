@@ -1,0 +1,98 @@
+// Copyright 2026 Debi Kurnia
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional terms under GPL section 7 apply: see NOTICE.md.
+
+use super::*;
+use crate::output::out;
+use KeyCode::{Char, Down, End, Enter, Esc, Home, PageDown, PageUp, Up};
+
+#[test]
+fn a_long_report_is_not_flattened_and_every_page_is_reachable() {
+    let mut c = ctx();
+    let mut ws = Workspace::new(&c);
+    let lines = (1..=64)
+        .map(|i| out(Tone::Fail, format!("file-{i:03}.mp4: {}", "a".repeat(52))))
+        .collect();
+    ws.apply_step(&c, ui::Step::print(lines));
+    let status = drawn(&mut ws, &c, 80, 24);
+    assert!(status.contains("file-001") && !status.contains("file-064"));
+    assert!(status.contains("F2"));
+    ws.on_key(&mut c, key(KeyCode::F(2)));
+    let first = drawn(&mut ws, &c, 80, 24);
+    assert!(first.contains("file-001") && first.contains("file-017"));
+    for (code, name) in [
+        (PageDown, "018"),
+        (PageUp, "001"),
+        (End, "064"),
+        (Up, "047"),
+        (Home, "001"),
+        (Down, "018"),
+    ] {
+        ws.on_key(&mut c, key(code));
+        assert!(drawn(&mut ws, &c, 80, 24).contains(&format!("file-{name}")));
+    }
+    ws.on_key(&mut c, key(Esc));
+    assert!(!ws.exit_armed());
+    assert!(!drawn(&mut ws, &c, 80, 24).contains("file-017"));
+}
+
+#[test]
+fn about_wraps_the_whole_license_and_handles_resize() {
+    for locale in ["en_US", "id_ID"] {
+        let mut c = Ctx::new(None, Some(locale.into()), None);
+        let mut ws = Workspace::new(&c);
+        ws.run_line(&mut c, "/about");
+        let screen = drawn(&mut ws, &c, 80, 24);
+        let end = c
+            .msgs
+            .get("about.license")
+            .split_whitespace()
+            .last()
+            .unwrap();
+        assert!(screen.contains(end));
+        assert!(screen.contains(xspace_core::NOTICE_URL));
+        let _ = drawn(&mut ws, &c, 24, 9);
+        ws.on_key(&mut c, key(End));
+        assert!(drawn(&mut ws, &c, 24, 9).contains(".md"));
+        assert!(drawn(&mut ws, &c, 80, 24).contains(xspace_core::COPYRIGHT));
+    }
+}
+
+#[test]
+fn full_photo_paths_are_available_without_changing_the_confirmation() {
+    let (_temp, dir) = crate::photo::tests::batch();
+    let mut c = ctx();
+    let mut ws = Workspace::new(&c);
+    ws.on_key(&mut c, key(Char('1')));
+    ws.on_paste(&mut c, dir.to_str().unwrap());
+    ws.on_key(&mut c, key(Enter));
+    let dest = dir.join(format!("first-marker-{}-last-marker", "x".repeat(90)));
+    ws.on_paste(&mut c, dest.to_str().unwrap());
+    for code in [Enter, Down, Enter] {
+        ws.on_key(&mut c, key(code));
+    }
+    let start = Instant::now();
+    while ws.busy() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        ws.poll_background(&mut c);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for step in ["photo.step.preview", "photo.step.confirm"] {
+        if step == "photo.step.confirm" {
+            ws.on_key(&mut c, key(Down));
+        }
+        ws.on_key(&mut c, key(Char('p')));
+        let view = drawn(&mut ws, &c, 80, 24);
+        let plain: String = view
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '│')
+            .collect();
+        assert!(plain.contains("first-marker-") && plain.contains("-last-marker"));
+        ws.on_key(&mut c, key(Esc));
+        assert!(drawn(&mut ws, &c, 80, 24).contains(c.msgs.get(step)));
+        ws.on_key(&mut c, key(Enter));
+    }
+    assert!(!ws.busy());
+    assert!(drawn(&mut ws, &c, 80, 24).contains(c.msgs.get("photo.step.preview")));
+    assert!(!dest.exists());
+}

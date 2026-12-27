@@ -178,10 +178,12 @@ fn long_rows_are_bounded_and_a_second_video_can_be_reviewed() {
     assert!(
         second.contains("2/2")
             && second.contains("b.mp4 · CSV line 2")
-            && second.contains("print the full row"),
+            && second.contains(ctx.msgs.get("upload.csv.more")),
         "{second}"
     );
-    let printed = w.on_key(&ctx, key(KeyCode::Enter)).print;
+    let step = w.on_key(&ctx, key(KeyCode::Enter));
+    assert!(step.expand);
+    let printed = step.print;
     assert!(
         printed
             .iter()

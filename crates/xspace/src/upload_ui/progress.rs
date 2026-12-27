@@ -133,7 +133,7 @@ impl UploadWizard {
                         })
                     });
                 }
-                Pick::Chose(1) => return Step::print(task.batch.problems.clone()),
+                Pick::Chose(1) => return Step::details(task.batch.problems.clone()),
                 Pick::Chose(2) | Pick::Back => return Step::close(),
                 _ => (),
             },

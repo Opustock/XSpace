@@ -107,6 +107,7 @@ pub fn help(ctx: &Ctx) -> Output {
         o.push(out(Tone::Plain, format!("  {name:<10} {}", m.get(key))));
     }
     o.push(out(Tone::Dim, m.get("help.keys")));
+    o.push(out(Tone::Dim, m.get("help.workspace")));
     o.push(out(Tone::Dim, m.get("help.cli")));
     o
 }

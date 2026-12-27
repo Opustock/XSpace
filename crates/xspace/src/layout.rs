@@ -168,12 +168,7 @@ pub fn draw_status(frame: &mut Frame, area: Rect, text: &str, warn: bool, s: &St
         return;
     }
     let style = if warn { s.warn } else { s.dim };
-    let shown = if width(text) > usize::from(area.width) {
-        crate::ui::fit_left(text, usize::from(area.width))
-    } else {
-        text.to_string()
-    };
-    frame.render_widget(Paragraph::new(Line::styled(shown, style)), area);
+    frame.render_widget(Paragraph::new(Line::styled(text, style)), area);
 }
 
 pub fn draw_footer(frame: &mut Frame, area: Rect, keys: &str, s: &Styles) {

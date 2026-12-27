@@ -495,6 +495,7 @@ fn retry_reviews_only_this_runs_failures_without_resending_successes() {
     );
     assert_eq!(server.state().files["taken.mp4"], [42]);
     let details = w.on_key(&ctx, key(KeyCode::Char('2')));
+    assert!(details.expand);
     assert_eq!(details.print.len(), 1);
     assert!(
         details.print[0].text.contains("taken.mp4")

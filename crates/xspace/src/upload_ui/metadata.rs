@@ -139,7 +139,7 @@ impl UploadWizard {
                             .into_iter()
                             .map(|text| out(Tone::Plain, text))
                             .collect();
-                        return Step::print(lines);
+                        return Step::details(lines);
                     }
                     _ => (),
                 }
@@ -213,8 +213,8 @@ impl UploadWizard {
                     m.count(rows(plan).count() as u64)
                 );
                 let lines = pair(ctx, plan, at, inner);
-                let more = lines.len() > 17;
-                body.extend(lines.into_iter().take(17).map(Line::raw));
+                let more = lines.len() > 16;
+                body.extend(lines.into_iter().take(16).map(Line::raw));
                 if more {
                     body.push(Line::styled(m.get("upload.csv.more").to_owned(), s.dim));
                 }

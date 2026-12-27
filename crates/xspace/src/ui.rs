@@ -236,11 +236,12 @@ impl Input {
     }
 }
 
-/// What a dialog asks of the shell after a key: lines to print above it, and
-/// whether it's done.
+/// Explicit requests for details open a reader; background notices must not
+/// take focus away from a running tool.
 #[derive(Default)]
 pub struct Step {
     pub print: Output,
+    pub expand: bool,
     pub close: bool,
 }
 
@@ -251,14 +252,22 @@ impl Step {
 
     pub fn close() -> Step {
         Step {
-            print: Vec::new(),
             close: true,
+            ..Self::default()
         }
     }
 
     pub fn print(print: Output) -> Step {
         Step {
             print,
+            ..Self::default()
+        }
+    }
+
+    pub fn details(print: Output) -> Step {
+        Step {
+            print,
+            expand: true,
             close: false,
         }
     }

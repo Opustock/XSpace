@@ -157,7 +157,10 @@ impl PhotoWizard {
                 text::path(self.plan().output())
             ),
         ));
-        Step { print, close: true }
+        Step {
+            print,
+            ..Step::close()
+        }
     }
 
     fn plan(&self) -> &Plan {
@@ -291,7 +294,7 @@ impl PhotoWizard {
                     Err(()) => {
                         return Step {
                             print: vec![out(Tone::Fail, m.get("photo.worker"))],
-                            close: true,
+                            ..Step::close()
                         };
                     }
                 }
@@ -332,6 +335,21 @@ impl PhotoWizard {
     pub fn on_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         let m = &ctx.msgs;
         self.notice = None;
+        if matches!(key.code, KeyCode::Char('p' | 'P'))
+            && matches!(
+                self.screen,
+                Screen::Preview(_) | Screen::Confirm(_) | Screen::Summary(_)
+            )
+        {
+            if let Screen::Confirm(menu) = &mut self.screen {
+                menu.selected = 0;
+            }
+            let mut lines = text::locations(m, &self.source, self.plan().output());
+            if self.report.is_none() {
+                lines.extend(text::review(m, self.plan(), self.size));
+            }
+            return Step::details(lines);
+        }
         match &mut self.screen {
             Screen::Source(field) => match field.on_key(key) {
                 FieldKey::Cancel => return Step::close(),
@@ -392,6 +410,14 @@ impl PhotoWizard {
                     KeyCode::Down | KeyCode::Right => *at = (*at + 1) % len,
                     KeyCode::Home => *at = 0,
                     KeyCode::End => *at = len - 1,
+                    KeyCode::Enter => {
+                        let entry = &plan.entries()[*at];
+                        let mut lines = vec![text::detail(m, entry, None)];
+                        if let Some(report) = &self.report {
+                            lines.push(text::description(m, entry, Some(report.outcomes[*at])));
+                        }
+                        return Step::details(lines);
+                    }
                     _ => {}
                 }
             }

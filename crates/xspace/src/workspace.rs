@@ -6,6 +6,9 @@
 //! State and keys are plain code, tested with `TestBackend` and without a
 //! terminal.
 
+mod reader;
+
+use reader::Reader;
 use std::time::{Duration, Instant};
 
 use ratatui::{
@@ -13,13 +16,13 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::Rect,
     style::Style,
-    text::{Line, Span},
+    text::Line,
 };
 use xspace_core::VERSION;
 
 use crate::{
     anim::{self, Rain},
-    commands::{self, COMMANDS, Open, Outcome},
+    commands::{self, Open, Outcome},
     context::Ctx,
     dialog::Dialog,
     layout::{self, Chrome, Tab},
@@ -39,9 +42,7 @@ pub enum EventOut {
 
 enum Page {
     Home,
-    Help,
-    About,
-    Doctor(Output),
+    Info(Reader),
     Tool(Dialog),
 }
 
@@ -50,7 +51,8 @@ pub struct Workspace {
     home: Menu,
     command: CommandState,
     command_open: bool,
-    status: Option<(Tone, String)>,
+    status: Output,
+    details: Option<Reader>,
     rain: Rain,
     tick: u64,
     exit_armed_at: Option<Instant>,
@@ -65,7 +67,8 @@ impl Workspace {
             home: home_menu(ctx),
             command: CommandState::default(),
             command_open: false,
-            status: None,
+            status: Vec::new(),
+            details: None,
             rain: Rain::new(),
             tick: 0,
             exit_armed_at: None,
@@ -78,7 +81,7 @@ impl Workspace {
     pub fn tab(&self) -> Tab {
         match &self.page {
             Page::Home => Tab::Home,
-            Page::Help | Page::About | Page::Doctor(_) => Tab::Help,
+            Page::Info(_) => Tab::Help,
             Page::Tool(Dialog::Photo(_)) => Tab::Photo,
             Page::Tool(Dialog::Upload(_)) => Tab::Upload,
             Page::Tool(Dialog::Accounts(_)) => Tab::Accounts,
@@ -91,7 +94,7 @@ impl Workspace {
     }
 
     pub fn animating(&self) -> bool {
-        matches!(self.page, Page::Home)
+        (matches!(self.page, Page::Home) && self.details.is_none())
             || matches!(&self.page, Page::Tool(dialog) if dialog.busy())
             || self.exit_armed()
     }
@@ -114,27 +117,23 @@ impl Workspace {
     }
 
     fn apply_step(&mut self, ctx: &Ctx, step: ui::Step) {
-        self.absorb(step.print);
+        if step.expand {
+            self.details = Some(Reader::new(
+                ctx.msgs.get("workspace.details").into(),
+                step.print,
+            ));
+        } else {
+            self.absorb(step.print);
+        }
         if step.close {
             self.go_home(ctx);
         }
     }
 
     fn absorb(&mut self, output: Output) {
-        if output.is_empty() {
-            return;
+        if !output.is_empty() {
+            self.status = output;
         }
-        let tone = output
-            .iter()
-            .map(|l| l.tone)
-            .find(|t| matches!(t, Tone::Fail | Tone::Warn | Tone::Ok))
-            .unwrap_or(Tone::Plain);
-        let text = output
-            .iter()
-            .map(|l| l.plain())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        self.status = Some((tone, text));
     }
 
     fn exit_armed(&self) -> bool {
@@ -145,7 +144,7 @@ impl Workspace {
     fn open_tool(&mut self, ctx: &Ctx, open: Open) {
         self.command_open = false;
         self.page = Page::Tool(Dialog::open(ctx, open));
-        self.status = None;
+        self.status.clear();
     }
 
     fn go_home(&mut self, ctx: &Ctx) {
@@ -158,6 +157,9 @@ impl Workspace {
 
     pub fn on_paste(&mut self, ctx: &mut Ctx, text: &str) {
         self.exit_armed_at = None;
+        if self.details.is_some() {
+            return;
+        }
         if self.command_open {
             self.command.paste(text);
             return;
@@ -170,6 +172,12 @@ impl Workspace {
 
     pub fn on_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> EventOut {
         let ctrl_c = ui::is_ctrl(&key, 'c');
+        if let Some(reader) = &mut self.details {
+            if ctrl_c || reader.close_on_key(key.code) {
+                self.details = None;
+            }
+            return EventOut::None;
+        }
         let home_esc = matches!(self.page, Page::Home) && key.code == KeyCode::Esc;
         if !ctrl_c && !home_esc {
             self.exit_armed_at = None;
@@ -187,6 +195,17 @@ impl Workspace {
                     return self.run_line(ctx, &line);
                 }
             }
+        }
+
+        if key.code == KeyCode::F(2)
+            && !self.status.is_empty()
+            && !matches!(&self.page, Page::Tool(dialog) if dialog.busy())
+        {
+            self.details = Some(Reader::new(
+                ctx.msgs.get("workspace.details").into(),
+                self.status.clone(),
+            ));
+            return EventOut::None;
         }
 
         if (ctrl_c || home_esc) && !matches!(self.page, Page::Tool(_)) {
@@ -207,14 +226,14 @@ impl Workspace {
         }
 
         if matches!(self.page, Page::Home) && key.code == KeyCode::Char('?') {
-            self.page = Page::Help;
+            self.page = Page::Info(Reader::page(commands::help(ctx)));
             return EventOut::None;
         }
 
         match &mut self.page {
             Page::Home => self.home_key(ctx, key),
-            Page::Help | Page::About | Page::Doctor(_) => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+            Page::Info(reader) => {
+                if reader.close_on_key(key.code) {
                     self.go_home(ctx);
                 }
                 EventOut::None
@@ -240,9 +259,9 @@ impl Workspace {
             1 => self.open_tool(ctx, Open::Upload(String::new())),
             2 => self.open_tool(ctx, Open::Accounts),
             3 => self.open_tool(ctx, Open::Settings),
-            4 => self.page = Page::Help,
-            5 => self.page = Page::About,
-            6 => self.page = Page::Doctor(commands::doctor(ctx, true).0),
+            4 => self.page = Page::Info(Reader::page(commands::help(ctx))),
+            5 => self.page = Page::Info(Reader::page(commands::about(ctx))),
+            6 => self.page = Page::Info(Reader::page(commands::doctor(ctx, true).0)),
             _ => {}
         }
     }
@@ -258,9 +277,9 @@ impl Workspace {
                         self.go_home(ctx);
                         self.absorb(output);
                     }
-                    "help" | "" => self.page = Page::Help,
-                    "about" => self.page = Page::About,
-                    "doctor" => self.page = Page::Doctor(output),
+                    "help" | "" | "about" | "doctor" => {
+                        self.page = Page::Info(Reader::page(output))
+                    }
                     _ => self.absorb(output),
                 }
                 EventOut::None
@@ -272,49 +291,44 @@ impl Workspace {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, ctx: &Ctx, color: bool) {
+    pub fn render(&mut self, frame: &mut Frame, ctx: &Ctx, color: bool) {
         let s = Styles::new(color);
         let chrome = Chrome::split(frame.area());
         layout::draw_header(frame, chrome.header, ctx, self.tab(), self.tick, &s);
         if !chrome.compact {
             layout::draw_tabs(frame, chrome.tabs, ctx, self.tab(), &s);
         }
-        match &self.page {
-            Page::Home => self.draw_home(frame, chrome.content, ctx, &s),
-            Page::Help => draw_page(frame, chrome.content, help_view(ctx, &s), &s),
-            Page::About => draw_page(
-                frame,
-                chrome.content,
-                output_view(ctx, "about.title", commands::about(ctx), &s),
-                &s,
-            ),
-            Page::Doctor(out) => {
-                draw_page(
-                    frame,
-                    chrome.content,
-                    output_view(ctx, "nav.doctor", out.clone(), &s),
-                    &s,
-                );
+        let mut keys = if let Some(reader) = &mut self.details {
+            reader.draw(frame, chrome.content, ctx, &s);
+            ctx.msgs.get("workspace.read_keys").to_owned()
+        } else {
+            match &mut self.page {
+                Page::Home => {
+                    self.draw_home(frame, chrome.content, ctx, &s);
+                    ctx.msgs.get("home.keys").to_owned()
+                }
+                Page::Info(reader) => {
+                    reader.draw(frame, chrome.content, ctx, &s);
+                    ctx.msgs.get("workspace.read_keys").to_owned()
+                }
+                Page::Tool(dialog) => {
+                    let view = dialog.view(ctx, &s, chrome.content.width);
+                    let keys = view.keys.clone();
+                    view.draw_area(frame, chrome.content, &s, false);
+                    keys
+                }
             }
-            Page::Tool(dialog) => {
-                let view = dialog.view(ctx, &s, chrome.content.width);
-                view.draw_area(frame, chrome.content, &s, chrome.compact);
-            }
-        }
+        };
         if self.command_open {
             draw_command(frame, chrome.content, &self.command, ctx, &s);
+            keys = ctx.msgs.get("shell.hint").to_owned();
         }
         let (status, warn) = self.status_line(ctx);
-        if !chrome.compact {
+        if !chrome.compact || !status.is_empty() {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
-            layout::draw_footer(frame, chrome.footer, &self.footer_keys(ctx), &s);
-        } else {
-            let line = if status.is_empty() {
-                self.footer_keys(ctx)
-            } else {
-                status
-            };
-            layout::draw_footer(frame, chrome.footer, &line, &s);
+        }
+        if !chrome.compact || status.is_empty() {
+            layout::draw_footer(frame, chrome.footer, &keys, &s);
         }
     }
 
@@ -344,20 +358,6 @@ impl Workspace {
         view.draw_area(frame, area, s, false);
     }
 
-    fn footer_keys(&self, ctx: &Ctx) -> String {
-        if self.command_open {
-            return ctx.msgs.get("shell.hint").to_string();
-        }
-        match &self.page {
-            Page::Home => ctx.msgs.get("home.keys").to_string(),
-            Page::Help | Page::About | Page::Doctor(_) => ctx.msgs.get("page.keys").to_string(),
-            Page::Tool(dialog) => {
-                let view = dialog.view(ctx, &Styles::new(false), 80);
-                format!("{}  ·  {}", view.keys, ctx.msgs.get("workspace.home"))
-            }
-        }
-    }
-
     fn status_line(&self, ctx: &Ctx) -> (String, bool) {
         if self.exit_armed() {
             let hint = if matches!(self.page, Page::Home) {
@@ -367,10 +367,24 @@ impl Workspace {
             };
             return (ctx.msgs.get(hint).to_string(), true);
         }
-        match &self.status {
-            Some((tone, text)) => (text.clone(), matches!(tone, Tone::Warn | Tone::Fail)),
-            None => (String::new(), false),
+        if self.details.is_some() || self.command_open || self.status.is_empty() {
+            return (String::new(), false);
         }
+        let line = self
+            .status
+            .iter()
+            .find(|l| matches!(l.tone, Tone::Fail | Tone::Warn))
+            .unwrap_or(&self.status[0]);
+        let text = if matches!(&self.page, Page::Tool(dialog) if dialog.busy()) {
+            line.plain()
+        } else {
+            format!(
+                "F2 {} · {}",
+                ctx.msgs.get("workspace.details"),
+                line.plain()
+            )
+        };
+        (text, matches!(line.tone, Tone::Warn | Tone::Fail))
     }
 }
 
@@ -390,58 +404,6 @@ fn home_menu(ctx: &Ctx) -> Menu {
     )
 }
 
-fn help_view(ctx: &Ctx, s: &Styles) -> View {
-    let m = &ctx.msgs;
-    let mut body = vec![Line::styled(m.get("help.title").to_string(), s.selected())];
-    body.push(Line::raw(""));
-    for (name, key) in COMMANDS {
-        body.push(Line::from(vec![
-            Span::styled(format!("  {name:<10}"), s.accent),
-            Span::raw(m.get(key).to_string()),
-        ]));
-    }
-    body.push(Line::raw(""));
-    body.push(Line::styled(m.get("help.keys").to_string(), s.dim));
-    body.push(Line::styled(m.get("help.workspace").to_string(), s.dim));
-    body.push(Line::styled(m.get("help.cli").to_string(), s.dim));
-    View {
-        title: m.get("help.title").into(),
-        body,
-        keys: m.get("page.keys").into(),
-        cursor: None,
-        focus: None,
-        pinned: 0,
-    }
-}
-
-fn output_view(ctx: &Ctx, title_key: &str, output: Output, s: &Styles) -> View {
-    let body = output
-        .into_iter()
-        .map(|line| {
-            let style = match line.tone {
-                Tone::Title | Tone::Ok => s.accent,
-                Tone::Dim => s.dim,
-                Tone::Fail => s.fail,
-                Tone::Warn => s.warn,
-                Tone::Plain => Style::default(),
-            };
-            Line::styled(line.plain(), style)
-        })
-        .collect();
-    View {
-        title: ctx.msgs.fmt(title_key, &[("version", VERSION)]),
-        body,
-        keys: ctx.msgs.get("page.keys").into(),
-        cursor: None,
-        focus: None,
-        pinned: 0,
-    }
-}
-
-fn draw_page(frame: &mut Frame, area: Rect, view: View, s: &Styles) {
-    view.draw_area(frame, area, s, false);
-}
-
 fn draw_command(frame: &mut Frame, area: Rect, state: &CommandState, ctx: &Ctx, s: &Styles) {
     if area.height < 4 || area.width < 10 {
         return;
@@ -453,10 +415,6 @@ fn draw_command(frame: &mut Frame, area: Rect, state: &CommandState, ctx: &Ctx, 
         width: area.width,
         height: height.min(area.height),
     };
-    // Reuse the command box drawing by rendering into the overlay through a
-    // nested view of the same state.
-    let inner = overlay;
-    let _ = (inner, state, ctx, s);
     shell::render_command(frame, overlay, state, ctx, s);
 }
 
@@ -486,6 +444,7 @@ mod tests {
     use super::*;
     use crate::ui::tests::key;
 
+    mod details;
     mod navigation;
     mod photo;
 

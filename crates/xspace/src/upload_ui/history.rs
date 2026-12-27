@@ -297,7 +297,7 @@ impl UploadWizard {
                     ));
                 }
                 Pick::Chose(2) => {
-                    return Ok(Step::print(details(ctx, &self.history[self.selected])));
+                    return Ok(Step::details(details(ctx, &self.history[self.selected])));
                 }
                 Pick::Chose(3) => self.check_held(0),
                 Pick::Chose(4) => self.confirm(ctx, true),
