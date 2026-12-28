@@ -14,7 +14,7 @@ use ratatui::{
 
 use crate::{
     context::Ctx,
-    output::{Output, Tone},
+    output::{Output, Tone, out},
     ui::{self, Styles, View},
 };
 
@@ -37,6 +37,17 @@ impl Reader {
             height: 1,
             top: 0,
         }
+    }
+
+    /// Read the rendered labels, not the underlying form values.
+    pub fn screen(ctx: &Ctx, view: View) -> Self {
+        let mut lines = vec![out(Tone::Title, view.title), out(Tone::Plain, view.keys)];
+        lines.extend(
+            view.body
+                .iter()
+                .map(|line| out(Tone::Plain, line.to_string().trim_end())),
+        );
+        Self::new(ctx.msgs.get("workspace.screen").into(), lines)
     }
 
     /// A whole page, its heading included; the box's title says where it is.

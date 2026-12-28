@@ -66,8 +66,13 @@ fn review(ctx: &Ctx, t: &TempDir) -> UploadWizard {
     w
 }
 
-fn confirm_send(w: &mut UploadWizard, ctx: &Ctx) -> Step {
+fn confirmation(w: &mut UploadWizard, ctx: &Ctx) -> String {
     assert_eq!(w.screen, Screen::ConfirmSend);
+    draw(w.frame_view(ctx, &Styles::new(false), Rect::new(0, 0, 80, 22)))
+}
+
+fn confirm_send(w: &mut UploadWizard, ctx: &Ctx) -> Step {
+    confirmation(w, ctx);
     w.on_key(ctx, key(KeyCode::Char('2')))
 }
 
@@ -166,7 +171,9 @@ fn opening_and_leaving_confirmation_never_reads_a_password_or_reserves_files() {
         let mut w = review(&ctx, &t);
         for (open, cancel) in [(Enter, Esc), (Char('1'), Enter), (Enter, Char('1'))] {
             w.on_key(&ctx, key(open));
-            let shown = screen(&w, &ctx);
+            // A queued shortcut before the confirmation is drawn does nothing.
+            w.on_key(&ctx, key(Char('2')));
+            let shown = confirmation(&mut w, &ctx);
             assert!(shown.contains(&format!("› 1. {back}")), "{shown}");
             assert!(shown.contains(&format!("2. {send}")), "{shown}");
             if cancel != Enter {
@@ -178,6 +185,30 @@ fn opening_and_leaving_confirmation_never_reads_a_password_or_reserves_files() {
         }
         assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
     }
+}
+
+#[test]
+fn shrinking_a_confirmation_disarms_send_until_the_counts_fit_again() {
+    use KeyCode::{Char, Down, Enter};
+    let t = TempDir::new();
+    t.write("batch/one.mp4", b"one");
+    let mut ctx = context(&t, 1, "en_US");
+    ctx.store = Box::new(NoRead);
+    let mut w = review(&ctx, &t);
+    w.on_key(&ctx, key(Enter));
+    for (width, height) in [(16, 22), (80, 5)] {
+        assert!(confirmation(&mut w, &ctx).contains("› 1. Back"));
+        w.on_key(&ctx, key(Down));
+        assert!(confirmation(&mut w, &ctx).contains("› 2. Send now"));
+        let view = w.frame_view(&ctx, &Styles::new(false), Rect::new(0, 0, width, height));
+        assert!(view.body.iter().any(|l| l.to_string().contains("Enlarge")));
+        assert!(!view.keys.contains("1–2"));
+        w.on_key(&ctx, key(Char('2')));
+        assert_eq!(w.screen, Screen::ConfirmSend);
+    }
+    assert!(confirmation(&mut w, &ctx).contains("› 1. Back"));
+    w.on_key(&ctx, key(Enter));
+    assert_eq!(w.screen, Screen::Review);
 }
 
 #[test]
@@ -206,7 +237,7 @@ fn sending_draws_progress_then_prints_the_same_summary_once() {
         let mut w = review(&ctx, &t);
         assert_eq!(server.state().files.get(name), None);
         w.on_key(&ctx, key(KeyCode::Enter));
-        assert_eq!(w.screen, Screen::ConfirmSend);
+        confirmation(&mut w, &ctx);
         w.on_key(&ctx, key(KeyCode::Down));
         w.on_key(&ctx, key(KeyCode::Enter));
         assert!(w.busy());
@@ -759,6 +790,10 @@ fn ctrl_c_and_escape_offer_choices_and_cleanup_outlives_the_stop_key() {
     let mut ctx = context(&t, server.port, "id_ID");
     let mut dialog = Dialog::Upload(Box::new(review(&ctx, &t)));
     dialog.on_key(&mut ctx, key(KeyCode::Enter));
+    let Dialog::Upload(wizard) = &mut dialog else {
+        unreachable!()
+    };
+    confirmation(wizard, &ctx);
     dialog.on_key(&mut ctx, key(KeyCode::Char('2')));
     assert!(
         runtime.block_on(server.saw(|s| s.files.get("large.mp4").is_some_and(|f| !f.is_empty())))
@@ -850,7 +885,12 @@ fn a_soft_stop_finishes_only_the_current_file_and_preserves_the_rest() {
     resumed.on_key(&ctx, key(KeyCode::Enter));
     assert_eq!(resumed.plan.as_ref().unwrap().previews()[0].bytes, 1);
     resumed.on_key(&ctx, key(KeyCode::Enter));
-    confirm_send(&mut resumed, &ctx);
+    let shown = confirmation(&mut resumed, &ctx);
+    assert!(
+        shown.contains("Adobe Stock") && shown.contains("1 file") && !shown.contains("2 files"),
+        "{shown}"
+    );
+    resumed.on_key(&ctx, key(KeyCode::Char('2')));
     wait(&mut resumed, &ctx);
     assert_eq!(server.state().whole, ["large.mp4", "small.mp4"]);
 }

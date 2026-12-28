@@ -7,6 +7,7 @@
 "app.tagline" = "Ruang kerja terminal untuk kontributor microstock"
 
 "shell.hint" = "/ perintah · Tab lengkapi · Ctrl+C untuk keluar"
+"shell.short_hint" = "Tab · Enter · Esc"
 "shell.exit_again" = "Tekan Ctrl+C sekali lagi untuk keluar"
 "shell.interrupted" = "Sesi terminal terputus."
 "shell.wait_record" = "Menunggu pencatatan upload selesai sebelum keluar…"
@@ -25,7 +26,7 @@
 
 "help.title" = "Perintah"
 "help.keys" = "Enter menjalankan perintah, Tab melengkapinya, ↑ dan ↓ memilih dari daftar, Esc menutup kotak, Ctrl+C keluar."
-"help.workspace" = "Di Beranda, gunakan ↑↓ lalu Enter atau tekan 1–7 untuk membuka alat. Tekan / untuk perintah atau ? untuk bantuan. Esc meminta konfirmasi keluar; tekan sekali lagi untuk keluar. Bila pesan di bawah kotak terpotong, F2 menampilkan semuanya (fn+F2 di banyak keyboard Mac)."
+"help.workspace" = "Di Beranda, gunakan ↑↓ lalu Enter atau tekan 1–7 untuk membuka alat. Tekan / untuk perintah atau ? untuk bantuan. Esc meminta konfirmasi keluar; tekan sekali lagi untuk keluar. Jika layar terpotong, tekan F1 untuk membaca dan menggulir isinya. F2 menampilkan pesan status lengkap. Di keyboard Mac, mungkin perlu menahan fn."
 "help.cli" = "Dari shell: xspace photo, xspace upload, xspace accounts, xspace about, xspace doctor, xspace settings."
 
 "nav.home" = "Beranda"
@@ -44,6 +45,11 @@
 "home.group.info" = "Info"
 "home.exit_again" = "Tekan Esc atau Ctrl+C sekali lagi untuk keluar"
 "workspace.details" = "Rincian"
+"workspace.screen" = "Isi layar"
+"workspace.read_screen" = "F1 baca semua"
+"workspace.compact_keys" = "F1 baca semua · Esc"
+"workspace.notice_keys" = "F1 teks · F2 status"
+"workspace.scroll_keys" = "↑↓ gulir · Esc kembali"
 "workspace.read_keys" = "↑↓ gulir · PgUp/PgDn halaman · Home/End awal/akhir · Esc kembali"
 
 "about.title" = "XSpace {version}"
@@ -375,6 +381,7 @@
 "upload.ui.no_agency" = "Centang paling tidak satu agency."
 "upload.ui.send" = "Kirim"
 "upload.ui.send_now" = "Kirim sekarang"
+"upload.ui.enlarge" = "Perbesar untuk kirim"
 "upload.ui.send_to.one" = "Kirim ke {n} agency"
 "upload.ui.send_to.other" = "Kirim ke {n} agency"
 "upload.ui.col.agency" = "Agency"
@@ -391,6 +398,7 @@
 "upload.ui.keys.targets_list" = "↑↓ pindah · Spasi centang · Enter pilih · Esc kembali"
 "upload.ui.keys.review" = "↑↓ pilih · Enter atau 1–3 jalankan · Esc kembali"
 "upload.ui.keys.confirm" = "↑↓ pilih · Enter atau 1–2 jalankan · Esc kembali"
+"upload.ui.keys.enlarge" = "Enter, 1 atau Esc kembali"
 "upload.ui.reading" = "Membaca berkas… {seconds} s"
 "upload.ui.reading_stop" = "Membaca berkas… {seconds} s · Esc kembali"
 "upload.ui.read_failed" = "Pembacaan berkas terhenti: terjadi kesalahan di dalam XSpace."

@@ -50,6 +50,7 @@ pub struct Workspace {
     command: CommandState,
     command_open: bool,
     status: Output,
+    status_seen: bool,
     details: Option<Reader>,
     exit_armed_at: Option<Instant>,
     pub check: Option<Check>,
@@ -64,6 +65,7 @@ impl Workspace {
             command: CommandState::default(),
             command_open: false,
             status: Vec::new(),
+            status_seen: false,
             details: None,
             exit_armed_at: None,
             check,
@@ -128,6 +130,7 @@ impl Workspace {
     fn absorb(&mut self, output: Output) {
         if !output.is_empty() {
             self.status = output;
+            self.status_seen = false;
         }
     }
 
@@ -192,10 +195,37 @@ impl Workspace {
             }
         }
 
+        if matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+        ) {
+            // On short screens, give the row back to the keys without losing F2.
+            self.status_seen = true;
+        }
+
+        if key.code == KeyCode::F(1) {
+            let styles = Styles::new(false);
+            let view = match &mut self.page {
+                Page::Home => self.home_view(ctx, &styles),
+                Page::Tool(dialog) if !dialog.busy() => {
+                    // Let the reader wrap names and values before the view shortens them.
+                    let view = dialog.view(ctx, &styles, u16::MAX);
+                    dialog.reset_confirmation();
+                    view
+                }
+                _ => return EventOut::None,
+            };
+            self.details = Some(Reader::screen(ctx, view));
+            return EventOut::None;
+        }
+
         if key.code == KeyCode::F(2)
             && !self.status.is_empty()
             && !matches!(&self.page, Page::Tool(dialog) if dialog.busy())
         {
+            if let Page::Tool(dialog) = &mut self.page {
+                dialog.reset_confirmation();
+            }
             self.details = Some(Reader::new(
                 ctx.msgs.get("workspace.details").into(),
                 self.status.clone(),
@@ -242,9 +272,6 @@ impl Workspace {
     }
 
     fn home_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> EventOut {
-        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            self.status.clear();
-        }
         if let Pick::Chose(i) = self.home.on_key(key) {
             self.activate_home(ctx, i);
         }
@@ -296,46 +323,61 @@ impl Workspace {
         let s = Styles::new(color);
         let chrome = Chrome::split(frame.area());
         let tab = self.tab();
+        let area = chrome.content;
         let mut keys = if let Some(reader) = &mut self.details {
-            let crumb = tab.crumb(ctx, reader.title());
-            reader.draw(frame, chrome.content, ctx, &s, &crumb);
-            ctx.msgs.get("workspace.read_keys").to_owned()
+            reader.draw(frame, area, ctx, &s, &tab.crumb(ctx, reader.title()));
+            reader_keys(ctx, area.width)
+        } else if let Page::Info(_, reader) = &mut self.page {
+            reader.draw(frame, area, ctx, &s, &tab.crumb(ctx, ""));
+            reader_keys(ctx, area.width)
         } else {
-            match &mut self.page {
-                Page::Home => {
-                    self.draw_home(frame, chrome.content, ctx, &s);
-                    ctx.msgs.get("home.keys").to_owned()
+            let (mut view, ready) = match &mut self.page {
+                Page::Home => (self.home_view(ctx, &s), true),
+                Page::Tool(Dialog::Upload(wizard)) => {
+                    (wizard.frame_view(ctx, &s, area), !wizard.busy())
                 }
-                Page::Info(_, reader) => {
-                    reader.draw(frame, chrome.content, ctx, &s, &tab.crumb(ctx, ""));
-                    ctx.msgs.get("workspace.read_keys").to_owned()
-                }
-                Page::Tool(dialog) => {
-                    let mut view = dialog.view(ctx, &s, chrome.content.width);
-                    view.title = tab.crumb(ctx, &view.title);
-                    let keys = view.keys.clone();
-                    view.draw_framed(frame, chrome.content, &s, VERSION);
-                    keys
-                }
-            }
+                Page::Tool(dialog) => (dialog.view(ctx, &s, area.width), !dialog.busy()),
+                Page::Info(..) => unreachable!(),
+            };
+            view.title = tab.crumb(ctx, &view.title);
+            let keys = if ready
+                && (view.body_clipped(area) || ui::width(&view.keys) + 2 > usize::from(area.width))
+            {
+                let full = format!("{} · {}", ctx.msgs.get("workspace.read_screen"), view.keys);
+                fitting_keys(ctx, area.width, &full, "workspace.compact_keys")
+            } else {
+                std::mem::take(&mut view.keys)
+            };
+            view.draw_framed(frame, area, &s, VERSION);
+            keys
         };
         if self.command_open {
-            draw_command(frame, chrome.content, &self.command, ctx, &s);
-            keys = ctx.msgs.get("shell.hint").to_owned();
+            draw_command(frame, area, &self.command, ctx, &s);
+            keys = fitting_keys(
+                ctx,
+                area.width,
+                ctx.msgs.get("shell.hint"),
+                "shell.short_hint",
+            );
         }
         let (status, warn) = self.status_line(ctx, chrome.status.width);
         let reading = self.details.is_some() || matches!(self.page, Page::Info(..));
         if !chrome.compact {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
             layout::draw_footer(frame, chrome.footer, &keys, &s);
-        } else if status.is_empty() || (reading && !self.exit_armed()) {
+        } else if status.is_empty() || ((reading || self.status_seen) && !self.exit_armed()) {
             layout::draw_footer(frame, chrome.footer, &keys, &s);
+        } else if !self.exit_armed() && !matches!(&self.page, Page::Tool(dialog) if dialog.busy()) {
+            let hint = ctx.msgs.get("workspace.compact_keys");
+            let both = format!("{status} · {hint}");
+            let shown = fitting_keys(ctx, area.width, &both, "workspace.notice_keys");
+            layout::draw_status(frame, chrome.status, &shown, warn, &s);
         } else {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
         }
     }
 
-    fn draw_home(&self, frame: &mut Frame, area: Rect, ctx: &Ctx, s: &Styles) {
+    fn home_view(&self, ctx: &Ctx, s: &Styles) -> View {
         let m = &ctx.msgs;
         let items = self.home.lines(s);
         let mut lines = vec![
@@ -355,15 +397,14 @@ impl Workspace {
                 lines.push(items[i].clone());
             }
         }
-        let view = View {
+        View {
             title: Tab::Home.crumb(ctx, ""),
             body: lines,
             keys: m.get("home.keys").into(),
             cursor: None,
             focus: Some(focus as u16),
             pinned: 0,
-        };
-        view.draw_framed(frame, area, s, VERSION);
+        }
     }
 
     /// The status row. F2 is named only when the message doesn't fit in it,
@@ -393,6 +434,23 @@ impl Workspace {
             format!("F2 {} · {text}", ctx.msgs.get("workspace.details"))
         };
         (text, matches!(line.tone, Tone::Warn | Tone::Fail))
+    }
+}
+
+fn reader_keys(ctx: &Ctx, cols: u16) -> String {
+    fitting_keys(
+        ctx,
+        cols,
+        ctx.msgs.get("workspace.read_keys"),
+        "workspace.scroll_keys",
+    )
+}
+
+fn fitting_keys(ctx: &Ctx, cols: u16, full: &str, short: &str) -> String {
+    if ui::width(full) + 2 <= usize::from(cols) {
+        full.into()
+    } else {
+        ctx.msgs.get(short).into()
     }
 }
 

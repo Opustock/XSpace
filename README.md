@@ -1,8 +1,9 @@
 # XSpace
 
 A terminal workspace for microstock contributors. Pick a tool on the home screen, or type `/`.
-When a status message is cut, press **F2** (fn+F2 on many Mac keyboards) to read it in full. In a report, use the
-arrows, Page Up, Page Down, Home or End to scroll and Esc to return.
+When the box is too small, press **F1** to read its text and keys. Press **F2** to read a full status message.
+On many Mac keyboards, hold fn with either key. Use the arrows, Page Up, Page Down, Home or End to scroll and
+Esc to return.
 
 Prepare sRGB JPEG copies, or send batches of photos and videos to microstock agencies over FTPS and SFTP.
 XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.
@@ -154,7 +155,8 @@ Service, the shell asks for each password once per session and keeps it in memor
    tick the folder's subfolders.
 2. Choose the agencies for each folder. Each folder can go to different agencies.
 3. The check shows what each agency will get and why the rest stays behind. Choose **Send** to review the final
-   counts by agency. **Back** is selected first. Choose **Send now** to start.
+   counts by agency. **Back** is selected first. If any counts are cut off, enlarge the terminal before choosing
+   **Send now**.
 4. Progress is shown per agency. Esc or Ctrl+C asks how to stop. "Finish the files in progress, then stop" leaves
    nothing half sent. "Stop now" cuts the transfers and tries to remove the partial files.
 

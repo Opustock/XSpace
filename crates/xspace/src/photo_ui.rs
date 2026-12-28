@@ -333,6 +333,12 @@ impl PhotoWizard {
         Step::stay()
     }
 
+    pub fn reset_confirmation(&mut self) {
+        if let Screen::Confirm(menu) = &mut self.screen {
+            menu.selected = 0;
+        }
+    }
+
     pub fn on_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         let m = &ctx.msgs;
         self.notice = None;
@@ -342,9 +348,7 @@ impl PhotoWizard {
                 Screen::Preview(_) | Screen::Confirm(_) | Screen::Summary(_)
             )
         {
-            if let Screen::Confirm(menu) = &mut self.screen {
-                menu.selected = 0;
-            }
+            self.reset_confirmation();
             let mut lines = text::locations(m, &self.source, self.plan().output());
             if self.report.is_none() {
                 lines.extend(text::review(m, self.plan(), self.size));

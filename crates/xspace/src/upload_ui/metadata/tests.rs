@@ -263,6 +263,7 @@ fn a_cancelled_check_never_leaves_a_sendable_old_plan() {
     let release = hold(&mut w);
     keys(&mut w, &ctx, &[KeyCode::Char('1')]);
     assert_eq!(w.screen, Screen::ConfirmSend);
+    w.frame_view(&ctx, &Styles::new(false), Rect::new(0, 0, 80, 22));
     assert!(!w.busy());
     keys(&mut w, &ctx, &[KeyCode::Char('2')]);
     assert!(w.busy() && screen(&w, &ctx).contains("Esc back"));
@@ -282,7 +283,8 @@ fn a_missing_or_changed_csv_blocks_send_until_explicitly_checked_again() {
     let mut w = review(&t, &ctx);
     choose(&mut w, &ctx, &csv);
     keys(&mut w, &ctx, &[KeyCode::Enter]);
-    assert!(screen(&w, &ctx).contains("2. Send now"));
+    let view = w.frame_view(&ctx, &Styles::new(false), Rect::new(0, 0, 80, 22));
+    assert!(drawn_at(view, 80, 24).contains("2. Send now"));
     fs::write(&csv, CSV.replace("Sunrise", "Moonset")).unwrap();
     keys(&mut w, &ctx, &[KeyCode::Char('2')]);
     assert_eq!(w.screen, Screen::Review);

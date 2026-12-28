@@ -15,6 +15,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
+    layout::Rect,
     style::Style,
     text::Line,
 };
@@ -121,7 +122,7 @@ impl UploadWizard {
             confirmation: Menu::new(
                 vec![
                     Item::new(ctx.msgs.get("upload.ui.back")),
-                    Item::new(ctx.msgs.get("upload.ui.send_now")),
+                    Item::new(ctx.msgs.get("upload.ui.send_now")).disabled(),
                 ],
                 true,
             ),
@@ -434,7 +435,7 @@ impl UploadWizard {
         let with_metadata = self.review.items.len() == 4;
         match self.review.on_key(key) {
             Pick::Chose(SEND) => {
-                self.confirmation.selected = 0;
+                self.reset_confirmation();
                 self.screen = Screen::ConfirmSend;
             }
             Pick::Chose(1) if with_metadata => self.open_metadata(ctx),
@@ -450,7 +451,32 @@ impl UploadWizard {
         Step::stay()
     }
 
+    pub fn reset_confirmation(&mut self) {
+        self.confirmation.selected = 0;
+        self.confirmation.items[1].enabled = false;
+    }
+
+    /// Only a frame that shows all destinations can enable Send now. A text
+    /// reader or a queued key before the next frame cannot do so.
+    pub fn frame_view(&mut self, ctx: &Ctx, s: &Styles, area: Rect) -> View {
+        if self.screen != Screen::ConfirmSend {
+            return self.view(ctx, s, area.width);
+        }
+        self.confirmation.items[1].enabled = true;
+        let view = self.view(ctx, s, area.width);
+        if !view.body_clipped(area) {
+            return view;
+        }
+        self.reset_confirmation();
+        self.view(ctx, s, area.width)
+    }
+
     fn confirm_send_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
+        if !self.confirmation.items[1].enabled
+            && !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('1'))
+        {
+            return Step::stay();
+        }
         let choice = self.confirmation.on_key(key);
         if choice == Pick::None {
             return Step::stay();
@@ -605,8 +631,15 @@ impl UploadWizard {
                 }
                 body.push(Line::raw(""));
                 focus = Some((body.len() + self.confirmation.selected) as u16);
-                body.extend(self.confirmation.lines(s));
-                ("upload.ui.title.confirm", "upload.ui.keys.confirm")
+                let keys = if self.confirmation.items[1].enabled {
+                    body.extend(self.confirmation.lines(s));
+                    "upload.ui.keys.confirm"
+                } else {
+                    body.extend(self.confirmation.lines(s).into_iter().take(1));
+                    body.push(Line::styled(m.get("upload.ui.enlarge").to_owned(), s.warn));
+                    "upload.ui.keys.enlarge"
+                };
+                ("upload.ui.title.confirm", keys)
             }
             Screen::Metadata | Screen::CsvPath | Screen::Pair(_) => {
                 return self.metadata_view(ctx, s, inner);
@@ -770,7 +803,12 @@ fn source_text(
     );
     let room = inner.saturating_sub(ui::width(&detail) + 4);
     let path = ui::fit_left(&upload::escaped(&paths::display(path)), room);
-    ui::spread(&format!("{mark}{path}"), &detail, inner)
+    if inner == ui::inner_width(u16::MAX) {
+        // The text reader wraps the whole path; don't pad it to a virtual screen.
+        format!("{mark}{path}  {detail}")
+    } else {
+        ui::spread(&format!("{mark}{path}"), &detail, inner)
+    }
 }
 
 /// `text` cut to `room` columns, with "…" when cut.
@@ -1156,7 +1194,8 @@ mod tests {
         }
         w.on_key(&c, key(Enter));
         w.on_key(&c, key(Enter));
-        let shown = drawn_at(w.view(&c, &Styles::new(false), 40), 40, 9);
+        let view = w.frame_view(&c, &Styles::new(false), Rect::new(0, 0, 40, 8));
+        let shown = drawn_at(view, 40, 9);
         for name in ["Adobe Stock", "Dreamstime", "Shutterstock"] {
             assert!(
                 shown

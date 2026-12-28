@@ -8,7 +8,7 @@ use super::*;
 use crate::photo::tests::{batch, image};
 use KeyCode::{Char, Down, Enter, Esc, Up};
 
-fn press(ws: &mut Workspace, c: &mut Ctx, codes: &[KeyCode]) {
+pub(super) fn press(ws: &mut Workspace, c: &mut Ctx, codes: &[KeyCode]) {
     for &code in codes {
         assert_eq!(ws.on_key(c, key(code)), EventOut::None);
         let start = Instant::now();

@@ -62,6 +62,15 @@ impl Dialog {
         }
     }
 
+    /// Returning from a reader must not leave a destructive action selected.
+    pub fn reset_confirmation(&mut self) {
+        match self {
+            Dialog::Upload(wizard) => wizard.reset_confirmation(),
+            Dialog::Photo(wizard) => wizard.reset_confirmation(),
+            _ => {}
+        }
+    }
+
     /// Waiting on something other than a key, such as the network: the shell
     /// draws it again every so often, and ticks it.
     pub fn busy(&self) -> bool {

@@ -13,7 +13,7 @@ All notable changes to XSpace are recorded here. The format follows
 - The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.
 - Esc goes back one step on every screen and closes the command line in one press, and every menu answers to its numbers.
 - Descriptions and key hints use the terminal's text color, and numbered menus show that a digit runs the action immediately.
-- The status line mentions F2 only when its message is cut, and Help notes fn+F2 on Mac keyboards.
+- When a menu or check doesn't fit, F1 shows its text and keys in a scrollable view; F2 reads a full status message.
 - Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
 - `/upload` names the folder when you pick agencies, shows the check as a table with the agencies Send will reach, and its details list every file left behind, once per reason.
 - `/upload` asks for confirmation with a file count for each destination and Back selected by default.

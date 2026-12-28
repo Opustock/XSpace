@@ -7,6 +7,7 @@
 "app.tagline" = "A terminal workspace for microstock contributors"
 
 "shell.hint" = "/ commands · Tab complete · Ctrl+C to exit"
+"shell.short_hint" = "Tab · Enter · Esc"
 "shell.exit_again" = "Press Ctrl+C again to exit"
 "shell.interrupted" = "The terminal session was interrupted."
 "shell.wait_record" = "Waiting for the upload record to finish before exiting…"
@@ -25,7 +26,7 @@
 
 "help.title" = "Commands"
 "help.keys" = "Enter runs a command, Tab completes it, ↑ and ↓ pick from the list, Esc closes the box, Ctrl+C exits."
-"help.workspace" = "On the home screen, use ↑↓ and Enter or press 1–7 to open a tool. Press / for commands or ? for help. Esc asks to leave; press it again to exit. When a message under the box is cut, F2 shows all of it (fn+F2 on many Mac keyboards)."
+"help.workspace" = "On the home screen, use ↑↓ and Enter or press 1–7 to open a tool. Press / for commands or ? for help. Esc asks to leave; press it again to exit. When a screen is cut off, F1 opens its text for scrolling. F2 shows the full status message. On Mac keyboards you may need to hold fn."
 "help.cli" = "From your shell: xspace photo, xspace upload, xspace accounts, xspace about, xspace doctor, xspace settings."
 
 "nav.home" = "Home"
@@ -44,6 +45,11 @@
 "home.group.info" = "Info"
 "home.exit_again" = "Press Esc or Ctrl+C again to exit"
 "workspace.details" = "Details"
+"workspace.screen" = "Screen text"
+"workspace.read_screen" = "F1 read all"
+"workspace.compact_keys" = "F1 read all · Esc"
+"workspace.notice_keys" = "F1 text · F2 status"
+"workspace.scroll_keys" = "↑↓ scroll · Esc back"
 "workspace.read_keys" = "↑↓ scroll · PgUp/PgDn page · Home/End first/last · Esc back"
 
 "about.title" = "XSpace {version}"
@@ -375,6 +381,7 @@
 "upload.ui.no_agency" = "Check at least one agency."
 "upload.ui.send" = "Send"
 "upload.ui.send_now" = "Send now"
+"upload.ui.enlarge" = "Enlarge to send"
 "upload.ui.send_to.one" = "Send to {n} agency"
 "upload.ui.send_to.other" = "Send to {n} agencies"
 "upload.ui.col.agency" = "Agency"
@@ -391,6 +398,7 @@
 "upload.ui.keys.targets_list" = "↑↓ move · Space check · Enter choose · Esc back"
 "upload.ui.keys.review" = "↑↓ pick · Enter or 1–3 run · Esc back"
 "upload.ui.keys.confirm" = "↑↓ pick · Enter or 1–2 run · Esc back"
+"upload.ui.keys.enlarge" = "Enter, 1 or Esc back"
 "upload.ui.reading" = "Reading the files… {seconds} s"
 "upload.ui.reading_stop" = "Reading the files… {seconds} s · Esc back"
 "upload.ui.read_failed" = "Reading the files stopped: something went wrong inside XSpace."

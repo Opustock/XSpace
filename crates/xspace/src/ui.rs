@@ -294,6 +294,14 @@ impl View {
         self.draw_area(frame, frame.area(), s, true);
     }
 
+    pub fn body_clipped(&self, area: Rect) -> bool {
+        self.body.len() > usize::from(area.height.saturating_sub(2))
+            || self
+                .body
+                .iter()
+                .any(|line| line.width() > inner_width(area.width))
+    }
+
     /// Draw the view in `area`. The box fills the pane so every tool shares
     /// the same full-screen frame; a body taller than the pane still scrolls.
     pub fn draw_area(self, frame: &mut Frame, area: Rect, s: &Styles, show_keys: bool) {
