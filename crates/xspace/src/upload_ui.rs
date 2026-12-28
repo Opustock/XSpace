@@ -523,7 +523,7 @@ impl UploadWizard {
                             let style = if here {
                                 s.selected()
                             } else if self.scan.files.is_empty() {
-                                s.dim
+                                s.disabled
                             } else {
                                 Style::default()
                             };
@@ -1659,7 +1659,7 @@ mod tests {
         w.check_new(&ctx);
         let (shown, height) = drawn(w.view(&ctx, &s, 80));
         assert!(shown.contains("Adobe Stock (not tried yet)"), "{shown}");
-        assert!(shown.contains("↑↓ or 1–4 pick"), "{shown}");
+        assert!(shown.contains("Enter or 1–4 run"), "{shown}");
         assert!(height <= 24, "{height}");
     }
 }

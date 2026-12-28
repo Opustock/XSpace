@@ -30,6 +30,7 @@ pub const OK: Color = Color::Rgb(74, 222, 128);
 pub struct Styles {
     pub accent: Style,
     pub dim: Style,
+    pub disabled: Style,
     pub warn: Style,
     pub fail: Style,
     pub ok: Style,
@@ -40,7 +41,9 @@ impl Styles {
         if color {
             Styles {
                 accent: Style::default().fg(ACCENT),
-                dim: Style::default().fg(Color::DarkGray),
+                // Terminal palettes can make bright black nearly invisible on dark backgrounds.
+                dim: Style::default().fg(Color::Reset),
+                disabled: Style::default().fg(Color::DarkGray),
                 warn: Style::default().fg(Color::Yellow),
                 fail: Style::default().fg(Color::Red),
                 ok: Style::default().fg(OK),
@@ -49,6 +52,7 @@ impl Styles {
             Styles {
                 accent: Style::default(),
                 dim: Style::default(),
+                disabled: Style::default(),
                 warn: Style::default(),
                 fail: Style::default(),
                 ok: Style::default(),
@@ -424,8 +428,7 @@ pub fn inner_width(cols: u16) -> usize {
     usize::from(cols.saturating_sub(4))
 }
 
-/// A numbered menu's hint: "↑↓ pick" becomes "↑↓ or 1–3 pick", since its
-/// items answer to their digits.
+/// A digit runs the item immediately, just like Enter.
 pub fn numbered_keys(m: &xspace_core::i18n::Messages, keys: &str, items: usize) -> String {
     let plain = m.get("keys.pick");
     match keys.strip_prefix(plain) {
@@ -536,7 +539,7 @@ impl Menu {
             .map(|(i, item)| {
                 let label = self.label(i);
                 let style = if !item.enabled {
-                    s.dim
+                    s.disabled
                 } else if i == self.selected {
                     s.selected()
                 } else {
@@ -1226,11 +1229,11 @@ pub(crate) mod tests {
     #[test]
     fn a_numbered_menu_says_its_digits_in_the_hint() {
         for (locale, plain, numbered) in [
-            ("en_US", "↑↓ pick · Enter run", "↑↓ or 1–3 pick · Enter run"),
+            ("en_US", "↑↓ pick · Enter run", "↑↓ pick · Enter or 1–3 run"),
             (
                 "id_ID",
                 "↑↓ pilih · Enter jalankan",
-                "↑↓ atau 1–3 pilih · Enter jalankan",
+                "↑↓ pilih · Enter atau 1–3 jalankan",
             ),
         ] {
             let ctx = crate::context::Ctx::new(None, Some(locale.into()), None);

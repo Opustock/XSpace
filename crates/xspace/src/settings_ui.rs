@@ -167,7 +167,7 @@ mod tests {
         let choices = text_of(&panel.view(&ctx, &s).body);
         assert_eq!(
             panel.view(&ctx, &s).keys,
-            "↑↓ or 1–3 pick · Enter choose · Esc back"
+            "↑↓ pick · Enter or 1–3 choose · Esc back"
         );
         assert!(
             choices.contains("› 1. Follow the system (English)") && choices.contains("✔"),

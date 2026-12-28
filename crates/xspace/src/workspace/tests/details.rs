@@ -37,6 +37,23 @@ fn a_long_report_is_not_flattened_and_every_page_is_reachable() {
 }
 
 #[test]
+fn moving_after_a_language_change_restores_the_keys_on_a_short_screen() {
+    let temp = crate::ui::tests::TempDir::new();
+    let mut c = ctx();
+    let mut ws = Workspace::new(&c);
+    c.dir = Some(temp.0.clone());
+    for code in [Char('4'), Char('1'), Char('3'), Esc] {
+        ws.on_key(&mut c, key(code));
+    }
+    let saved = drawn(&mut ws, &c, 80, 11);
+    assert!(saved.contains("Bahasa diganti"));
+    ws.on_key(&mut c, key(Down));
+    let moved = drawn(&mut ws, &c, 80, 11);
+    assert!(moved.contains("Enter atau 1–7 buka"), "{moved}");
+    assert!(!moved.contains("Bahasa diganti"));
+}
+
+#[test]
 fn compact_help_keeps_its_keys_after_a_notice() {
     let mut c = ctx();
     let mut ws = Workspace::new(&c);

@@ -78,6 +78,31 @@ fn about_shows_the_version_in_the_title_in_both_languages() {
 }
 
 #[test]
+fn home_uses_the_terminal_foreground_for_descriptions_and_keys() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    for locale in ["en_US", "id_ID"] {
+        let c = Ctx::new(None, Some(locale.into()), None);
+        let mut ws = Workspace::new(&c);
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| ws.render(f, &c, true)).unwrap();
+        let buf = term.backend().buffer();
+        for (row, label) in [(4, "cmd.photo"), (23, "home.keys")] {
+            let cells = &buf.content()[row * 80..(row + 1) * 80];
+            let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+            let (before, _) = text.split_once(c.msgs.get(label)).unwrap();
+            let start = ui::width(before);
+            assert!(
+                cells[start..start + ui::width(c.msgs.get(label))]
+                    .iter()
+                    .all(|cell| cell.fg == Color::Reset),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn home_fits_in_80x24_with_its_menu_in_three_groups() {
     for locale in ["en_US", "id_ID"] {
         let c = Ctx::new(None, Some(locale.into()), None);

@@ -242,6 +242,9 @@ impl Workspace {
     }
 
     fn home_key(&mut self, ctx: &mut Ctx, key: KeyEvent) -> EventOut {
+        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            self.status.clear();
+        }
         if let Pick::Chose(i) = self.home.on_key(key) {
             self.activate_home(ctx, i);
         }
