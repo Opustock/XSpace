@@ -27,7 +27,8 @@ impl UploadWizard {
                     return w.start_upload(ctx);
                 }
                 w.plan.as_mut().unwrap().invalidate_csv();
-                w.review.items[SEND].enabled = false;
+                // A disabled Send doesn't say where it would go.
+                w.review.items[SEND] = Item::new(ctx.msgs.get("upload.ui.send")).disabled();
                 w.review.selected = 1;
                 Step::stay()
             })

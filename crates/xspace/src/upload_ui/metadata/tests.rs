@@ -281,6 +281,7 @@ fn a_missing_or_changed_csv_blocks_send_until_explicitly_checked_again() {
     fs::write(&csv, CSV.replace("Sunrise", "Moonset")).unwrap();
     keys(&mut w, &ctx, &[KeyCode::Enter]);
     assert!(!w.review.items[SEND].enabled);
+    assert_eq!(w.review.items[SEND].label, "Send");
     assert!(screen(&w, &ctx).contains("CSV changed"));
     assert!(!screen(&w, &ctx).contains("MP4 matched"));
     keys(&mut w, &ctx, &[KeyCode::Char('3')]);
