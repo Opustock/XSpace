@@ -6,17 +6,19 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
-- The interactive shell is a full-screen workspace: a home menu grouped by task, then one box whose title says where you are, with the same keys and status line on every screen.
-- `/photo` takes three steps, shows both folders and the metadata warnings before it asks, leaves out counts of zero, and Esc discards folder edits.
+## [0.4.0] - 2026-12-28
+
+- The shell now runs full screen, with tools grouped by task on the home screen and a title showing where you are.
+- `/upload` shows the source folder when you pick agencies and lists file counts and reasons for skipped files by agency.
+- Before sending, `/upload` asks you to confirm the destinations with Back selected by default; Send now is available only when all counts fit.
+- You can scroll through upload details, CSV rows and notices.
+- `/photo` now takes three steps, hides zero counts and shows both folders and metadata warnings before confirmation.
+- In `/photo`, press P to read full paths or Esc to discard a folder edit.
 - Photo results no longer say copies are ready when processing stops or fails.
+- Press a menu number to run the action, Esc to go back or close the command line, or Esc twice on the home screen to exit.
+- The home menu follows language changes, and reopening the command line keeps its history.
+- Descriptions and key hints use the terminal's text color; F1 shows clipped screens in a scrollable view and F2 shows the full status message.
 - Doctor checks each folder once per visit without replacing an existing file.
-- The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.
-- Esc goes back one step on every screen and closes the command line in one press, and every menu answers to its numbers.
-- Descriptions and key hints use the terminal's text color, and numbered menus show that a digit runs the action immediately.
-- When a menu or check doesn't fit, F1 shows its text and keys in a scrollable view; F2 reads a full status message.
-- Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
-- `/upload` names the folder when you pick agencies, shows the check as a table with the agencies Send will reach, and its details list every file left behind, once per reason.
-- `/upload` asks for confirmation with a file count for each destination and Back selected by default.
 - On macOS and Linux, interrupting the shell restores the terminal and lets active workers clean up.
 
 ## [0.3.1] - 2026-12-27
