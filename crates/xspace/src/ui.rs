@@ -302,8 +302,29 @@ impl View {
     /// Draw the view in `area`. The box fills the pane so every tool shares
     /// the same full-screen frame; a body taller than the pane still scrolls.
     pub fn draw_area(self, frame: &mut Frame, area: Rect, s: &Styles, show_keys: bool) {
+        self.draw_in(frame, area, s, show_keys, None);
+    }
+
+    /// Draws the box with `right` on the top border, such as the version, and
+    /// cuts a long title to leave room for it.
+    pub fn draw_framed(self, frame: &mut Frame, area: Rect, s: &Styles, right: &str) {
+        self.draw_in(frame, area, s, false, Some(right));
+    }
+
+    fn draw_in(
+        mut self,
+        frame: &mut Frame,
+        area: Rect,
+        s: &Styles,
+        show_keys: bool,
+        right: Option<&str>,
+    ) {
         if area.width == 0 || area.height == 0 {
             return;
+        }
+        if let Some(right) = right {
+            let room = usize::from(area.width).saturating_sub(width(right) + 10);
+            self.title = fit_left(&self.title, room);
         }
         let keys_row = show_keys && area.height > 2;
         let box_height = if keys_row {
@@ -347,6 +368,13 @@ impl View {
                 Span::styled(self.title, s.selected()),
                 Span::raw(" "),
             ]));
+        if let Some(right) = right.filter(|r| !r.is_empty()) {
+            let right = Line::from(vec![
+                Span::styled(format!(" {right} "), s.dim),
+                Span::styled("─", s.accent),
+            ]);
+            block = block.title_top(right.right_aligned());
+        }
         if offset > 0 {
             block = block.title_top(Line::styled(format!(" ↑ {offset} "), s.dim).right_aligned());
         }

@@ -39,9 +39,13 @@ impl Reader {
         }
     }
 
-    pub fn page(mut lines: Output) -> Self {
-        let title = lines.remove(0).text;
-        Self::new(title, lines)
+    /// A whole page, its heading included; the box's title says where it is.
+    pub fn page(lines: Output) -> Self {
+        Self::new(String::new(), lines)
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     pub fn close_on_key(&mut self, code: KeyCode) -> bool {
@@ -59,7 +63,7 @@ impl Reader {
         false
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, ctx: &Ctx, s: &Styles) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, ctx: &Ctx, s: &Styles, crumb: &str) {
         let width = ui::inner_width(area.width).max(1);
         if self.width != width {
             self.width = width;
@@ -86,7 +90,7 @@ impl Reader {
                 Line::styled(row.clone(), style)
             })
             .collect();
-        let mut title = self.title.clone();
+        let mut title = crumb.to_owned();
         if self.rows.len() > self.height {
             let m = &ctx.msgs;
             title.push_str(&format!(
@@ -104,7 +108,7 @@ impl Reader {
             focus: None,
             pinned: 0,
         }
-        .draw_area(frame, area, s, false);
+        .draw_framed(frame, area, s, xspace_core::VERSION);
     }
 }
 

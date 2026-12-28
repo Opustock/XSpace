@@ -21,12 +21,12 @@ fn a_long_report_is_not_flattened_and_every_page_is_reachable() {
     let first = drawn(&mut ws, &c, 80, 24);
     assert!(first.contains("file-001") && first.contains("file-017"));
     for (code, name) in [
-        (PageDown, "018"),
+        (PageDown, "021"),
         (PageUp, "001"),
         (End, "064"),
-        (Up, "047"),
+        (Up, "044"),
         (Home, "001"),
-        (Down, "018"),
+        (Down, "021"),
     ] {
         ws.on_key(&mut c, key(code));
         assert!(drawn(&mut ws, &c, 80, 24).contains(&format!("file-{name}")));

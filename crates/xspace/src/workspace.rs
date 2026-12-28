@@ -42,7 +42,7 @@ pub enum EventOut {
 
 enum Page {
     Home,
-    Info(Reader),
+    Info(Tab, Reader),
     Tool(Dialog),
 }
 
@@ -81,7 +81,7 @@ impl Workspace {
     pub fn tab(&self) -> Tab {
         match &self.page {
             Page::Home => Tab::Home,
-            Page::Info(_) => Tab::Help,
+            Page::Info(tab, _) => *tab,
             Page::Tool(Dialog::Photo(_)) => Tab::Photo,
             Page::Tool(Dialog::Upload(_)) => Tab::Upload,
             Page::Tool(Dialog::Accounts(_)) => Tab::Accounts,
@@ -232,13 +232,13 @@ impl Workspace {
         }
 
         if matches!(self.page, Page::Home) && key.code == KeyCode::Char('?') {
-            self.page = Page::Info(Reader::page(commands::help(ctx)));
+            self.page = Page::Info(Tab::Help, Reader::page(commands::help(ctx)));
             return EventOut::None;
         }
 
         match &mut self.page {
             Page::Home => self.home_key(ctx, key),
-            Page::Info(reader) => {
+            Page::Info(_, reader) => {
                 if reader.close_on_key(key.code) {
                     self.go_home(ctx);
                 }
@@ -265,9 +265,12 @@ impl Workspace {
             1 => self.open_tool(ctx, Open::Upload(String::new())),
             2 => self.open_tool(ctx, Open::Accounts),
             3 => self.open_tool(ctx, Open::Settings),
-            4 => self.page = Page::Info(Reader::page(commands::help(ctx))),
-            5 => self.page = Page::Info(Reader::page(commands::about(ctx))),
-            6 => self.page = Page::Info(Reader::page(commands::doctor(ctx, true).0)),
+            4 => self.page = Page::Info(Tab::Help, Reader::page(commands::help(ctx))),
+            5 => self.page = Page::Info(Tab::About, Reader::page(commands::about(ctx))),
+            6 => {
+                let report = commands::doctor(ctx, true).0;
+                self.page = Page::Info(Tab::Doctor, Reader::page(report));
+            }
             _ => {}
         }
     }
@@ -283,9 +286,9 @@ impl Workspace {
                         self.go_home(ctx);
                         self.absorb(output);
                     }
-                    "help" | "" | "about" | "doctor" => {
-                        self.page = Page::Info(Reader::page(output))
-                    }
+                    "help" | "" => self.page = Page::Info(Tab::Help, Reader::page(output)),
+                    "about" => self.page = Page::Info(Tab::About, Reader::page(output)),
+                    "doctor" => self.page = Page::Info(Tab::Doctor, Reader::page(output)),
                     _ => self.absorb(output),
                 }
                 EventOut::None
@@ -300,12 +303,10 @@ impl Workspace {
     pub fn render(&mut self, frame: &mut Frame, ctx: &Ctx, color: bool) {
         let s = Styles::new(color);
         let chrome = Chrome::split(frame.area());
-        layout::draw_header(frame, chrome.header, ctx, self.tab(), self.tick, &s);
-        if !chrome.compact {
-            layout::draw_tabs(frame, chrome.tabs, ctx, self.tab(), &s);
-        }
+        let tab = self.tab();
         let mut keys = if let Some(reader) = &mut self.details {
-            reader.draw(frame, chrome.content, ctx, &s);
+            let crumb = tab.crumb(ctx, reader.title());
+            reader.draw(frame, chrome.content, ctx, &s, &crumb);
             ctx.msgs.get("workspace.read_keys").to_owned()
         } else {
             match &mut self.page {
@@ -313,14 +314,15 @@ impl Workspace {
                     self.draw_home(frame, chrome.content, ctx, &s);
                     ctx.msgs.get("home.keys").to_owned()
                 }
-                Page::Info(reader) => {
-                    reader.draw(frame, chrome.content, ctx, &s);
+                Page::Info(_, reader) => {
+                    reader.draw(frame, chrome.content, ctx, &s, &tab.crumb(ctx, ""));
                     ctx.msgs.get("workspace.read_keys").to_owned()
                 }
                 Page::Tool(dialog) => {
-                    let view = dialog.view(ctx, &s, chrome.content.width);
+                    let mut view = dialog.view(ctx, &s, chrome.content.width);
+                    view.title = tab.crumb(ctx, &view.title);
                     let keys = view.keys.clone();
-                    view.draw_area(frame, chrome.content, &s, false);
+                    view.draw_framed(frame, chrome.content, &s, VERSION);
                     keys
                 }
             }
@@ -330,7 +332,7 @@ impl Workspace {
             keys = ctx.msgs.get("shell.hint").to_owned();
         }
         let (status, warn) = self.status_line(ctx);
-        let reading = self.details.is_some() || matches!(self.page, Page::Info(_));
+        let reading = self.details.is_some() || matches!(self.page, Page::Info(..));
         if !chrome.compact {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
             layout::draw_footer(frame, chrome.footer, &keys, &s);
@@ -355,7 +357,7 @@ impl Workspace {
         lines.push(Line::raw(""));
         lines.push(Line::styled(format!("XSpace {VERSION}"), s.dim));
         let view = View {
-            title: ctx.msgs.get("nav.home").into(),
+            title: Tab::Home.crumb(ctx, ""),
             body: lines,
             keys: ctx.msgs.get("home.keys").into(),
             cursor: None,
@@ -364,7 +366,7 @@ impl Workspace {
             ),
             pinned: 0,
         };
-        view.draw_area(frame, area, s, false);
+        view.draw_framed(frame, area, s, VERSION);
     }
 
     fn status_line(&self, ctx: &Ctx) -> (String, bool) {
@@ -532,18 +534,45 @@ mod tests {
     }
 
     #[test]
-    fn switching_tools_keeps_the_same_chrome() {
-        let mut ctx = ctx();
-        let mut ws = Workspace::new(&ctx);
-        for digit in ['1', '2', '3', '4'] {
-            ws.on_key(&mut ctx, key(KeyCode::Char(digit)));
-            let screen = drawn(&mut ws, &ctx, 80, 24);
-            assert!(screen.contains("XSpace"), "{screen}");
-            assert!(screen.contains("Home"), "{screen}");
-            ws.on_key(&mut ctx, key(KeyCode::Esc));
-            // Some tools need a second Esc from inner screens; keep going home.
-            if ws.tab() != Tab::Home {
-                ws.on_key(&mut ctx, key(KeyCode::Esc));
+    fn one_box_says_where_you_are_and_keeps_the_version_clear() {
+        for locale in ["en_US", "id_ID"] {
+            let mut c = Ctx::new(None, Some(locale.into()), None);
+            let mut ws = Workspace::new(&c);
+            let m = &c.msgs;
+            let tabs = [m.get("nav.home"), m.get("nav.photo"), m.get("nav.upload")].join("  ");
+            let version = format!("─ {VERSION} ─");
+            let home = drawn(&mut ws, &c, 80, 24);
+            let rows: Vec<&str> = home.lines().collect();
+            assert!(
+                rows[0].starts_with("╭─ XSpace ") && rows[0].contains(&version),
+                "{home}"
+            );
+            assert!(rows[21].starts_with('╰'), "{home}");
+            for (code, tab) in [
+                ('1', Tab::Photo),
+                ('2', Tab::Upload),
+                ('3', Tab::Accounts),
+                ('4', Tab::Settings),
+                ('5', Tab::Help),
+                ('6', Tab::About),
+                ('7', Tab::Doctor),
+            ] {
+                ws.on_key(&mut c, key(KeyCode::Char(code)));
+                assert_eq!(ws.tab(), tab);
+                let screen = drawn(&mut ws, &c, 80, 24);
+                let top = screen.lines().next().unwrap();
+                let label = c.msgs.get(tab.label_key());
+                assert!(top.starts_with("╭─ XSpace › "), "{top}");
+                assert!(top.to_lowercase().contains(&label.to_lowercase()), "{top}");
+                assert!(top.contains(&version), "{top}");
+                assert!(!top.contains(c.msgs.get("app.tagline")), "{top}");
+                assert!(!screen.contains(&tabs), "{screen}");
+                for _ in 0..3 {
+                    if ws.tab() != Tab::Home {
+                        ws.on_key(&mut c, key(KeyCode::Esc));
+                    }
+                }
+                assert_eq!(ws.tab(), Tab::Home);
             }
         }
     }

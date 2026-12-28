@@ -165,12 +165,6 @@ pub fn spinner(tick: u64) -> char {
     FRAMES[(tick as usize) % FRAMES.len()]
 }
 
-/// Header mark that shifts with the tick, used in the workspace banner.
-pub fn header_mark(tick: u64) -> &'static str {
-    const MARKS: &[&str] = &["⟨/⟩", "⟨|⟩", "⟨\\⟩", "⟨-⟩"];
-    MARKS[(tick as usize) % MARKS.len()]
-}
-
 /// Draw a dim rain field, then leave the caller to paint text on top.
 pub fn paint_rain(rain: &Rain, area: Rect, buf: &mut Buffer, s: &Styles) {
     rain.draw(area, buf, s);
@@ -233,10 +227,9 @@ mod tests {
     }
 
     #[test]
-    fn spinner_and_header_mark_cycle_without_panicking() {
+    fn the_spinner_cycles_without_panicking() {
         for tick in 0..32 {
             let _ = spinner(tick);
-            let _ = header_mark(tick);
         }
         assert_ne!(spinner(0), spinner(1));
     }
