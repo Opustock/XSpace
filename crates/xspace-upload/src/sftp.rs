@@ -258,6 +258,8 @@ pub struct Client {
     cutter: Cutter,
     options: Options,
     host_key: HostKey,
+    #[cfg(test)]
+    keys_exchanged: Arc<AtomicBool>,
     /// Set while an exchange is under way, and left set when one is cut off.
     broken: bool,
 }
@@ -291,7 +293,11 @@ impl Client {
             host: login.host.to_owned(),
             port: login.port,
             seen: seen.clone(),
+            #[cfg(test)]
+            keys_exchanged: Arc::default(),
         };
+        #[cfg(test)]
+        let keys_exchanged = checker.keys_exchanged.clone();
         let recorded = known.recorded_algorithm(login.host, login.port);
         let config = Arc::new(client::Config {
             preferred: Preferred {
@@ -345,6 +351,8 @@ impl Client {
             cutter,
             options,
             host_key,
+            #[cfg(test)]
+            keys_exchanged,
             broken: false,
         })
     }
@@ -658,6 +666,8 @@ struct Checker {
     host: String,
     port: u16,
     seen: Arc<Mutex<Option<Seen>>>,
+    #[cfg(test)]
+    keys_exchanged: Arc<AtomicBool>,
 }
 
 enum Seen {
@@ -671,6 +681,17 @@ enum Seen {
 
 impl client::Handler for Checker {
     type Error = russh::Error;
+
+    #[cfg(test)]
+    async fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        self.keys_exchanged.store(true, Ordering::Relaxed);
+        Ok(())
+    }
 
     async fn check_server_key(
         &mut self,
@@ -927,7 +948,7 @@ mod tests {
             reply: Duration::from_secs(5),
             idle: Duration::from_secs(5),
             close: Duration::from_secs(5),
-            requests: 64,
+            ..Options::default()
         }
     }
 
@@ -1410,18 +1431,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_transfer_goes_on_through_new_key_exchanges() {
-        // Every 256 KiB here; every GiB by default, which big videos pass.
+        // Big videos cross the default 1 GiB threshold. Use 256 KiB here.
         let behavior = SftpBehavior {
             rekey_after: Some(256 * 1024),
             ..SftpBehavior::default()
         };
         let (_dir, known, server) = start(behavior).await;
-        let mut client = connect(&known, &server).await;
-        let body = pattern(3_000_000);
-        client
-            .store("/a.mov", &body[..], 3_000_000, |_| {})
+        // Let the client fill its pipeline before it hears about the rekey.
+        let far = Delay::start(server.port, Duration::from_millis(100)).await;
+        let mut client = Client::connect(&known, &login(far.port), options())
             .await
             .unwrap();
+        let exchanged = client.keys_exchanged.clone();
+        let mut resumed = false;
+        let body = pattern(3_000_000);
+        client
+            .store("/a.mov", &body[..], body.len() as u64, |n| {
+                if n == 0 {
+                    // Ignore the initial handshake.
+                    exchanged.store(false, Ordering::Relaxed);
+                } else {
+                    resumed = exchanged.load(Ordering::Relaxed);
+                }
+            })
+            .await
+            .unwrap();
+        assert!(resumed, "no write confirmed after a key exchange");
         assert_eq!(server.state().files["/a.mov"], body);
         assert!(client.usable());
     }

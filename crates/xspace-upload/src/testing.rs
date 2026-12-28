@@ -739,7 +739,7 @@ pub struct SftpBehavior {
     pub refuse_sftp: bool,
     /// Ends a connection that has sent nothing for this long.
     pub idle_limit: Option<Duration>,
-    /// Exchanges keys again each time it has taken in this many bytes.
+    /// Requests a key exchange after receiving this many bytes.
     pub rekey_after: Option<usize>,
 }
 
@@ -787,7 +787,7 @@ pub struct SftpServer {
 
 impl SftpServer {
     pub async fn start(behavior: SftpBehavior) -> SftpServer {
-        let config = Arc::new(server::Config {
+        let mut config = server::Config {
             keys: behavior.keys.clone(),
             preferred: Preferred {
                 kex: Cow::Borrowed(behavior.kex),
@@ -796,12 +796,15 @@ impl SftpServer {
             methods: MethodSet::from(&[MethodKind::Password][..]),
             auth_rejection_time: Duration::ZERO,
             inactivity_timeout: behavior.idle_limit,
-            limits: match behavior.rekey_after {
-                Some(bytes) => russh::Limits::new(1 << 30, bytes, Duration::from_secs(3600)),
-                None => russh::Limits::default(),
-            },
             ..server::Config::default()
-        });
+        };
+        if let Some(bytes) = behavior.rekey_after {
+            config.limits = russh::Limits::new(1 << 30, bytes, Duration::from_secs(3600));
+            // russh stops draining replies during a rekey. SFTP must be able to
+            // queue a reply for every write in flight or it can stop reading too.
+            config.event_buffer_size = crate::sftp::Options::default().requests;
+        }
+        let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(SftpState::default()));
