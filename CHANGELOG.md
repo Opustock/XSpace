@@ -12,6 +12,7 @@ All notable changes to XSpace are recorded here. The format follows
 - Doctor checks each folder once per visit without replacing an existing file.
 - The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.
 - Esc goes back one step on every screen and closes the command line in one press, and every menu answers to its numbers.
+- The status line mentions F2 only when its message is cut, and Help notes fn+F2 on Mac keyboards.
 - Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
 - `/upload` names the folder when you pick agencies, shows the check as a table with the agencies Send will reach, and its details list every file left behind, once per reason.
 - On macOS and Linux, interrupting the shell restores the terminal and lets active workers clean up.

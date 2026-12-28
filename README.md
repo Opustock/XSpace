@@ -1,8 +1,8 @@
 # XSpace
 
 A terminal workspace for microstock contributors. Pick a tool on the home screen, or type `/`.
-Press **F2** to read a status message in full. In a report, use the arrows, Page Up, Page Down, Home or End
-to scroll and Esc to return.
+When a status message is cut, press **F2** (fn+F2 on many Mac keyboards) to read it in full. In a report, use the
+arrows, Page Up, Page Down, Home or End to scroll and Esc to return.
 
 Prepare sRGB JPEG copies, or send batches of photos and videos to microstock agencies over FTPS and SFTP.
 XSpace runs on macOS, Linux and Windows as a single program with nothing else to install.

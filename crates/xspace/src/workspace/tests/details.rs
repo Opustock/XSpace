@@ -106,3 +106,31 @@ fn full_photo_paths_are_available_without_changing_the_confirmation() {
     assert!(drawn(&mut ws, &c, 80, 24).contains(c.msgs.get("photo.step.preview")));
     assert!(!dest.exists());
 }
+
+#[test]
+fn f2_is_named_only_when_the_message_is_cut() {
+    let mut c = ctx();
+    let mut ws = Workspace::new(&c);
+    let status_row =
+        |ws: &mut Workspace, c: &Ctx| drawn(ws, c, 80, 24).lines().nth(22).unwrap().to_owned();
+    ws.apply_step(
+        &c,
+        ui::Step::print(vec![out(Tone::Plain, "Saved.".to_owned())]),
+    );
+    let short = status_row(&mut ws, &c);
+    assert!(short.contains("Saved.") && !short.contains("F2"), "{short}");
+    ws.on_key(&mut c, key(KeyCode::F(2)));
+    assert!(ws.details.is_some(), "F2 still opens a short message");
+    ws.on_key(&mut c, key(Esc));
+    for lines in [
+        vec![out(Tone::Plain, "x".repeat(90))],
+        vec![
+            out(Tone::Plain, "one".to_owned()),
+            out(Tone::Plain, "two".to_owned()),
+        ],
+    ] {
+        ws.apply_step(&c, ui::Step::print(lines));
+        let cut = status_row(&mut ws, &c);
+        assert!(cut.starts_with("F2 "), "{cut}");
+    }
+}

@@ -25,7 +25,7 @@
 
 "help.title" = "Perintah"
 "help.keys" = "Enter menjalankan perintah, Tab melengkapinya, ↑ dan ↓ memilih dari daftar, Esc menutup kotak, Ctrl+C keluar."
-"help.workspace" = "Di layar utama: ↑↓ atau 1–7 memilih tool, Enter membukanya, / mengetik perintah, ? membuka halaman ini, Esc meminta keluar."
+"help.workspace" = "Di layar utama: ↑↓ atau 1–7 memilih tool, Enter membukanya, / mengetik perintah, ? membuka halaman ini, Esc meminta keluar. Bila pesan di bawah kotak terpotong, F2 menampilkan semuanya (fn+F2 di banyak keyboard Mac)."
 "help.cli" = "Dari shell: xspace photo, xspace upload, xspace accounts, xspace about, xspace doctor, xspace settings."
 
 "nav.home" = "Beranda"

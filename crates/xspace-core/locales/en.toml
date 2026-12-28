@@ -25,7 +25,7 @@
 
 "help.title" = "Commands"
 "help.keys" = "Enter runs a command, Tab completes it, ↑ and ↓ pick from the list, Esc closes the box, Ctrl+C exits."
-"help.workspace" = "On the home screen: ↑↓ or 1–7 pick a tool, Enter opens it, / types a command, ? opens this page, Esc asks to leave."
+"help.workspace" = "On the home screen: ↑↓ or 1–7 pick a tool, Enter opens it, / types a command, ? opens this page, Esc asks to leave. When a message under the box is cut, F2 shows all of it (fn+F2 on many Mac keyboards)."
 "help.cli" = "From your shell: xspace photo, xspace upload, xspace accounts, xspace about, xspace doctor, xspace settings."
 
 "nav.home" = "Home"

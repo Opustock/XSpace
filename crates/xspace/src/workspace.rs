@@ -320,7 +320,7 @@ impl Workspace {
             draw_command(frame, chrome.content, &self.command, ctx, &s);
             keys = ctx.msgs.get("shell.hint").to_owned();
         }
-        let (status, warn) = self.status_line(ctx);
+        let (status, warn) = self.status_line(ctx, chrome.status.width);
         let reading = self.details.is_some() || matches!(self.page, Page::Info(..));
         if !chrome.compact {
             layout::draw_status(frame, chrome.status, &status, warn, &s);
@@ -363,7 +363,9 @@ impl Workspace {
         view.draw_framed(frame, area, s, VERSION);
     }
 
-    fn status_line(&self, ctx: &Ctx) -> (String, bool) {
+    /// The status row. F2 is named only when the message doesn't fit in it,
+    /// as F2 then shows the rest.
+    fn status_line(&self, ctx: &Ctx, width: u16) -> (String, bool) {
         if self.exit_armed() {
             let hint = if matches!(self.page, Page::Home) {
                 "home.exit_again"
@@ -380,14 +382,12 @@ impl Workspace {
             .iter()
             .find(|l| matches!(l.tone, Tone::Fail | Tone::Warn))
             .unwrap_or(&self.status[0]);
-        let text = if matches!(&self.page, Page::Tool(dialog) if dialog.busy()) {
-            line.plain()
+        let text = line.plain();
+        let whole = self.status.len() == 1 && ui::width(&text) <= usize::from(width);
+        let text = if whole || matches!(&self.page, Page::Tool(dialog) if dialog.busy()) {
+            text
         } else {
-            format!(
-                "F2 {} · {}",
-                ctx.msgs.get("workspace.details"),
-                line.plain()
-            )
+            format!("F2 {} · {text}", ctx.msgs.get("workspace.details"))
         };
         (text, matches!(line.tone, Tone::Warn | Tone::Fail))
     }

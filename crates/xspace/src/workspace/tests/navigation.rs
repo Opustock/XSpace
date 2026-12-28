@@ -33,10 +33,10 @@ fn escape_at_home_needs_two_presses_and_moving_disarms_it() {
     assert!(ws.exit_armed());
     ws.on_key(&mut c, key(Down));
     assert!(!ws.exit_armed());
-    assert!(ws.status_line(&c).0.is_empty());
+    assert!(ws.status_line(&c, 80).0.is_empty());
     assert_eq!(ws.on_key(&mut c, key(Esc)), EventOut::None);
     ws.exit_armed_at = Some(Instant::now() - EXIT_WINDOW);
-    assert!(ws.status_line(&c).0.is_empty());
+    assert!(ws.status_line(&c, 80).0.is_empty());
     assert_eq!(ws.on_key(&mut c, key(Esc)), EventOut::None);
     assert_eq!(ws.on_key(&mut c, key(Esc)), EventOut::Exit);
 }
