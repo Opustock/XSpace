@@ -6,7 +6,6 @@
 
 "app.tagline" = "Ruang kerja terminal untuk kontributor microstock"
 
-"shell.welcome" = "Pilih tool, atau ketik / untuk perintah."
 "shell.hint" = "/ perintah · Tab lengkapi · Ctrl+C untuk keluar"
 "shell.exit_again" = "Tekan Ctrl+C sekali lagi untuk keluar"
 "shell.interrupted" = "Sesi terminal terputus."
@@ -17,11 +16,11 @@
 
 "cmd.help" = "Perintah dan tombol"
 "cmd.about" = "Versi, hak cipta dan lisensi"
-"cmd.doctor" = "Cek apakah XSpace bisa jalan di sini"
+"cmd.doctor" = "Periksa apakah XSpace siap dipakai di sini"
 "cmd.upload" = "Kirim berkas ke agency atau lanjutkan upload"
-"cmd.photo" = "Siapkan salinan JPEG sRGB tanpa mengubah foto asli"
-"cmd.accounts" = "Akun dan password agency"
-"cmd.settings" = "Lihat atau ubah pengaturan"
+"cmd.photo" = "Siapkan salinan JPEG sRGB, foto asli tetap"
+"cmd.accounts" = "Username dan password agency"
+"cmd.settings" = "Bahasa dan cek versi baru"
 "cmd.exit" = "Keluar dari XSpace"
 
 "help.title" = "Perintah"
@@ -36,8 +35,11 @@
 "nav.settings" = "Pengaturan"
 "nav.help" = "Bantuan"
 "nav.about" = "Tentang"
-"nav.doctor" = "Dokter"
-"home.keys" = "↑↓ pilih · Enter atau 1–7 buka · / perintah · ? bantuan · Esc keluar"
+"nav.doctor" = "Cek sistem"
+"home.keys" = "↑↓ atau 1–7 pilih · Enter buka · / perintah · Esc keluar"
+"home.group.work" = "Kerjakan"
+"home.group.setup" = "Atur"
+"home.group.info" = "Info"
 "home.exit_again" = "Tekan Esc atau Ctrl+C sekali lagi untuk keluar"
 "workspace.details" = "Rincian"
 "workspace.read_keys" = "↑↓ gulir · PgUp/PgDn halaman · Home/End awal/akhir · Esc kembali"

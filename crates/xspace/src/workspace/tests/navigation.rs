@@ -67,7 +67,7 @@ fn about_shows_the_version_in_the_title_in_both_languages() {
     for locale in ["en_US", "id_ID"] {
         let mut c = Ctx::new(None, Some(locale.into()), None);
         let mut ws = Workspace::new(&c);
-        ws.on_key(&mut c, key(Char('6')));
+        ws.on_key(&mut c, key(Char('7')));
         let text = drawn(&mut ws, &c, 80, 24);
         assert!(!text.contains("{version}"));
         assert!(text.contains(&format!("XSpace {VERSION}")));
@@ -75,4 +75,43 @@ fn about_shows_the_version_in_the_title_in_both_languages() {
         assert!(text.contains(c.msgs.get("about.warranty")));
         assert!(text.contains(xspace_core::LICENSE_URL));
     }
+}
+
+#[test]
+fn home_fits_in_80x24_with_its_menu_in_three_groups() {
+    for locale in ["en_US", "id_ID"] {
+        let c = Ctx::new(None, Some(locale.into()), None);
+        let mut ws = Workspace::new(&c);
+        let home = drawn(&mut ws, &c, 80, 24);
+        let m = &c.msgs;
+        let rows: Vec<&str> = home.lines().collect();
+        assert!(!rows[0].contains('↑'), "{home}");
+        assert!(!rows[21].contains('↓'), "{home}");
+        assert_eq!(home.matches(m.get("app.tagline")).count(), 1, "{home}");
+        assert!(!home.contains("/_/") && !home.contains("__"), "{home}");
+        let mut at = 0;
+        for key in [
+            "home.group.work",
+            "nav.photo",
+            "nav.upload",
+            "home.group.setup",
+            "nav.accounts",
+            "nav.settings",
+            "home.group.info",
+            "nav.help",
+            "nav.doctor",
+            "nav.about",
+        ] {
+            let found = home[at..]
+                .find(m.get(key))
+                .unwrap_or_else(|| panic!("{key}: {home}"));
+            at += found;
+        }
+        assert!(
+            home.contains(&format!("6. {}", m.get("nav.doctor"))),
+            "{home}"
+        );
+    }
+    let id = Ctx::new(None, Some("id_ID".into()), None);
+    assert_eq!(id.msgs.get("nav.doctor"), "Cek sistem");
 }

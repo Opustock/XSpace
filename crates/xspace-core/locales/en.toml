@@ -6,7 +6,6 @@
 
 "app.tagline" = "A terminal workspace for microstock contributors"
 
-"shell.welcome" = "Pick a tool, or type / for a command."
 "shell.hint" = "/ commands · Tab complete · Ctrl+C to exit"
 "shell.exit_again" = "Press Ctrl+C again to exit"
 "shell.interrupted" = "The terminal session was interrupted."
@@ -19,9 +18,9 @@
 "cmd.about" = "Version, copyright and license"
 "cmd.doctor" = "Check that XSpace can run here"
 "cmd.upload" = "Send files to agencies or resume an upload"
-"cmd.photo" = "Prepare sRGB JPEG copies without changing the originals"
-"cmd.accounts" = "Agency accounts and passwords"
-"cmd.settings" = "Show or change settings"
+"cmd.photo" = "Prepare sRGB JPEG copies, originals stay as they are"
+"cmd.accounts" = "Agency usernames and passwords"
+"cmd.settings" = "Language and the check for new versions"
 "cmd.exit" = "Leave XSpace"
 
 "help.title" = "Commands"
@@ -37,7 +36,10 @@
 "nav.help" = "Help"
 "nav.about" = "About"
 "nav.doctor" = "Doctor"
-"home.keys" = "↑↓ pick · Enter or 1–7 open · / command · ? help · Esc leave"
+"home.keys" = "↑↓ or 1–7 pick · Enter open · / command · Esc leave"
+"home.group.work" = "Tools"
+"home.group.setup" = "Set up"
+"home.group.info" = "Info"
 "home.exit_again" = "Press Esc or Ctrl+C again to exit"
 "workspace.details" = "Details"
 "workspace.read_keys" = "↑↓ scroll · PgUp/PgDn page · Home/End first/last · Esc back"

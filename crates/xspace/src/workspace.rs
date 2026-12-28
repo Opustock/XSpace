@@ -15,13 +15,11 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::Rect,
-    style::Style,
     text::Line,
 };
 use xspace_core::VERSION;
 
 use crate::{
-    anim,
     commands::{self, Open, Outcome},
     context::Ctx,
     dialog::Dialog,
@@ -257,11 +255,11 @@ impl Workspace {
             2 => self.open_tool(ctx, Open::Accounts),
             3 => self.open_tool(ctx, Open::Settings),
             4 => self.page = Page::Info(Tab::Help, Reader::page(commands::help(ctx))),
-            5 => self.page = Page::Info(Tab::About, Reader::page(commands::about(ctx))),
-            6 => {
+            5 => {
                 let report = commands::doctor(ctx, true).0;
                 self.page = Page::Info(Tab::Doctor, Reader::page(report));
             }
+            6 => self.page = Page::Info(Tab::About, Reader::page(commands::about(ctx))),
             _ => {}
         }
     }
@@ -335,25 +333,31 @@ impl Workspace {
     }
 
     fn draw_home(&self, frame: &mut Frame, area: Rect, ctx: &Ctx, s: &Styles) {
-        let mut lines = anim::logo_lines(area.width, s);
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(ctx.msgs.get("app.tagline").to_string(), s.dim));
-        lines.push(Line::styled(
-            ctx.msgs.get("shell.welcome").to_string(),
-            Style::default(),
-        ));
-        lines.push(Line::raw(""));
-        lines.extend(self.home.lines(s));
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(format!("XSpace {VERSION}"), s.dim));
+        let m = &ctx.msgs;
+        let items = self.home.lines(s);
+        let mut lines = vec![
+            Line::styled(m.get("app.tagline").to_string(), s.dim),
+            Line::raw(""),
+        ];
+        let mut focus = 0;
+        for (heading, range) in HOME_GROUPS {
+            if lines.len() > 2 {
+                lines.push(Line::raw(""));
+            }
+            lines.push(Line::styled(m.get(heading).to_string(), s.accent));
+            for i in range.clone() {
+                if i == self.home.selected {
+                    focus = lines.len();
+                }
+                lines.push(items[i].clone());
+            }
+        }
         let view = View {
             title: Tab::Home.crumb(ctx, ""),
             body: lines,
-            keys: ctx.msgs.get("home.keys").into(),
+            keys: m.get("home.keys").into(),
             cursor: None,
-            focus: Some(
-                (anim::logo_lines(area.width, s).len() as u16) + 4 + self.home.selected as u16,
-            ),
+            focus: Some(focus as u16),
             pinned: 0,
         };
         view.draw_framed(frame, area, s, VERSION);
@@ -389,6 +393,13 @@ impl Workspace {
     }
 }
 
+/// The home menu's groups, as headings over ranges of its items.
+const HOME_GROUPS: [(&str, std::ops::Range<usize>); 3] = [
+    ("home.group.work", 0..2),
+    ("home.group.setup", 2..4),
+    ("home.group.info", 4..7),
+];
+
 fn home_menu(ctx: &Ctx) -> Menu {
     let m = &ctx.msgs;
     Menu::new(
@@ -398,8 +409,8 @@ fn home_menu(ctx: &Ctx) -> Menu {
             Item::new(m.get("nav.accounts")).detail(m.get("cmd.accounts")),
             Item::new(m.get("nav.settings")).detail(m.get("cmd.settings")),
             Item::new(m.get("nav.help")).detail(m.get("cmd.help")),
-            Item::new(m.get("nav.about")).detail(m.get("cmd.about")),
             Item::new(m.get("nav.doctor")).detail(m.get("cmd.doctor")),
+            Item::new(m.get("nav.about")).detail(m.get("cmd.about")),
         ],
         true,
     )
@@ -462,7 +473,7 @@ mod tests {
             c.dir = Some(temp.0.clone());
             c.store = Box::new(xspace_core::credentials::NoStore("test offline".into()));
             if from_home {
-                ws.on_key(&mut c, key(KeyCode::Char('7')));
+                ws.on_key(&mut c, key(KeyCode::Char('6')));
             } else {
                 ws.run_line(&mut c, "/doctor");
             }
@@ -550,8 +561,8 @@ mod tests {
                 ('3', Tab::Accounts),
                 ('4', Tab::Settings),
                 ('5', Tab::Help),
-                ('6', Tab::About),
-                ('7', Tab::Doctor),
+                ('6', Tab::Doctor),
+                ('7', Tab::About),
             ] {
                 ws.on_key(&mut c, key(KeyCode::Char(code)));
                 assert_eq!(ws.tab(), tab);
