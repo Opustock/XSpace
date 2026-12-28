@@ -222,10 +222,15 @@ impl UploadWizard {
             }
             _ => unreachable!(),
         };
+        let keys = if self.screen == Screen::Metadata {
+            ui::numbered_keys(m, m.get(keys), self.csv_menu.items.len())
+        } else {
+            m.get(keys).to_owned()
+        };
         View {
             title,
             body,
-            keys: m.get(keys).to_owned(),
+            keys,
             cursor,
             focus: None,
             pinned: 0,

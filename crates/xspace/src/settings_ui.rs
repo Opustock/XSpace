@@ -10,7 +10,7 @@ use xspace_core::{config::LanguageSetting, i18n::Lang};
 use crate::{
     commands,
     context::Ctx,
-    ui::{Item, Menu, Pick, Step, Styles, View},
+    ui::{self, Item, Menu, Pick, Step, Styles, View},
 };
 
 /// The rows of the list.
@@ -92,7 +92,7 @@ impl SettingsPanel {
         View {
             title: title.to_string(),
             body: menu.lines(s),
-            keys: keys.to_string(),
+            keys: ui::numbered_keys(m, keys, menu.items.len()),
             cursor: None,
             focus: None,
             pinned: 0,
@@ -122,7 +122,7 @@ fn main_menu(ctx: &Ctx) -> Menu {
         m.get("settings.ui.off")
     };
     let update = Item::new(m.get("settings.ui.update")).detail(state);
-    let menu = Menu::new(vec![language, update], false);
+    let menu = Menu::new(vec![language, update], true);
     debug_assert_eq!(menu.items.len(), 2, "LANGUAGE and UPDATE");
     menu
 }
@@ -140,7 +140,7 @@ fn language_menu(ctx: &Ctx) -> Menu {
             }
         })
         .collect();
-    let mut menu = Menu::new(items, false);
+    let mut menu = Menu::new(items, true);
     menu.selected = LANGUAGES.iter().position(|&l| l == saved).unwrap_or(0);
     menu
 }
@@ -165,8 +165,12 @@ mod tests {
         );
         assert!(panel.on_key(&mut ctx, key(KeyCode::Enter)).print.is_empty());
         let choices = text_of(&panel.view(&ctx, &s).body);
+        assert_eq!(
+            panel.view(&ctx, &s).keys,
+            "↑↓ or 1–3 pick · Enter choose · Esc back"
+        );
         assert!(
-            choices.contains("› Follow the system (English)") && choices.contains("✔"),
+            choices.contains("› 1. Follow the system (English)") && choices.contains("✔"),
             "{choices}"
         );
         panel.on_key(&mut ctx, key(KeyCode::Down));

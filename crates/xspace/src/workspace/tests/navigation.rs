@@ -115,3 +115,57 @@ fn home_fits_in_80x24_with_its_menu_in_three_groups() {
     let id = Ctx::new(None, Some("id_ID".into()), None);
     assert_eq!(id.msgs.get("nav.doctor"), "Cek sistem");
 }
+
+#[test]
+fn esc_closes_the_command_box_at_once_and_drops_what_was_typed() {
+    let mut c = Ctx::new(None, Some("en_US".into()), None);
+    let mut ws = Workspace::new(&c);
+    for ch in "/abo".chars() {
+        ws.on_key(&mut c, key(Char(ch)));
+    }
+    assert!(ws.command_open);
+    ws.on_key(&mut c, key(Esc));
+    assert!(!ws.command_open);
+    assert!(!ws.exit_armed());
+    ws.on_key(&mut c, key(Char('/')));
+    assert!(drawn(&mut ws, &c, 80, 24).contains("› / "));
+}
+
+#[test]
+fn the_command_list_follows_the_home_menu() {
+    let c = Ctx::new(None, Some("en_US".into()), None);
+    let home: Vec<String> = home_menu(&c)
+        .items
+        .iter()
+        .map(|i| i.detail.clone())
+        .collect();
+    let listed: Vec<String> = commands::COMMANDS
+        .iter()
+        .filter(|(name, _)| *name != "/exit")
+        .map(|(_, key)| c.msgs.get(key).to_owned())
+        .collect();
+    assert_eq!(home, listed);
+}
+
+#[test]
+fn esc_is_called_back_wherever_it_goes_back() {
+    for (catalog, allowed) in [
+        (
+            include_str!("../../../../xspace-core/locales/en.toml"),
+            ["back", "leave", "stop", "or", "asks", "closes"],
+        ),
+        (
+            include_str!("../../../../xspace-core/locales/id.toml"),
+            [
+                "kembali", "keluar", "hentikan", "atau", "meminta", "menutup",
+            ],
+        ),
+    ] {
+        for line in catalog.lines() {
+            for (at, _) in line.match_indices("Esc ") {
+                let word = line[at + 4..].split([' ', '"', ',', '.']).next().unwrap();
+                assert!(allowed.contains(&word), "{line}");
+            }
+        }
+    }
+}

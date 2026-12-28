@@ -164,11 +164,9 @@ impl State {
             KeyCode::Home => self.input.cursor = 0,
             KeyCode::End => self.input.cursor = self.input.len(),
             KeyCode::Esc => {
-                if self.input.text().is_empty() {
-                    return Action::Run(String::new());
-                }
                 self.input.take();
                 self.edited();
+                return Action::Run(String::new());
             }
             KeyCode::Up if !list.is_empty() && self.history_pos.is_none() => {
                 self.selected = (self.selected(list.len()) + list.len() - 1) % list.len()

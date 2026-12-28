@@ -550,12 +550,16 @@ impl UploadWizard {
                 ("upload.ui.title.sources", keys)
             }
             Screen::Targets => {
+                let mut keys = "upload.ui.keys.targets";
                 if let Some(grid) = &self.grid {
                     focus = Some((body.len() + grid.focus()) as u16);
                     pinned = body.len() as u16 + grid.header();
                     body.extend(grid.lines(s, inner, m.get("upload.ui.next")));
+                    if grid.is_list() {
+                        keys = "upload.ui.keys.targets_list";
+                    }
                 }
-                ("upload.ui.title.targets", "upload.ui.keys.targets")
+                ("upload.ui.title.targets", keys)
             }
             Screen::Review => {
                 body.extend(self.review_lines(ctx, s, inner));
@@ -956,6 +960,20 @@ mod tests {
     }
 
     #[test]
+    fn one_folder_lists_agencies_without_sideways_keys() {
+        let ctx = ctx();
+        let t = batch();
+        let mut w = UploadWizard::new(&ctx, &t.0.join("SS").display().to_string());
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Targets);
+        let keys = w.view(&ctx, &Styles::new(false), 80).keys;
+        assert!(
+            keys.starts_with("↑↓ move ·") && !keys.contains('←'),
+            "{keys}"
+        );
+    }
+
+    #[test]
     fn a_slow_folder_shows_the_wait_and_esc_keeps_the_list_as_it_was() {
         let mut ctx = ctx();
         let t = batch();
@@ -965,7 +983,7 @@ mod tests {
         assert!(w.busy());
         let shown = screen(&w, &ctx);
         assert!(
-            shown.contains("Reading the files…") && shown.contains("· Esc cancel"),
+            shown.contains("Reading the files…") && shown.contains("· Esc back"),
             "{shown}"
         );
         assert_eq!(w.sources.len(), 1, "{shown}");
@@ -1437,7 +1455,7 @@ mod tests {
         let s = Styles::new(false);
         let (shown, height) = drawn(w.view(&ctx, &s, 80));
         assert!(shown.contains("╭─ Upload · 1/3 Choose files"), "{shown}");
-        assert!(shown.contains("Del remove · Esc cancel"), "{shown}");
+        assert!(shown.contains("Del remove · Esc back"), "{shown}");
         assert!(height <= 24);
         w.on_key(&ctx, key(KeyCode::Enter));
         let (shown, _) = drawn(w.view(&ctx, &s, 80));

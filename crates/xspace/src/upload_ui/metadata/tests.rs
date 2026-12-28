@@ -251,7 +251,7 @@ fn a_cancelled_check_never_leaves_a_sendable_old_plan() {
     let release = hold(&mut w);
     keys(&mut w, &ctx, &[KeyCode::Enter]);
     assert!(w.busy() && w.plan.is_none());
-    assert!(screen(&w, &ctx).contains("Esc cancel"));
+    assert!(screen(&w, &ctx).contains("Esc back"));
     let stop = w.job.as_ref().unwrap().stop.clone().unwrap();
     keys(&mut w, &ctx, &[KeyCode::Esc]);
     assert!(stop.load(Ordering::Relaxed));
@@ -262,7 +262,7 @@ fn a_cancelled_check_never_leaves_a_sendable_old_plan() {
     assert!(screen(&w, &ctx).contains("1 MP4 matched"));
     let release = hold(&mut w);
     keys(&mut w, &ctx, &[KeyCode::Char('1')]);
-    assert!(w.busy() && screen(&w, &ctx).contains("Esc cancel"));
+    assert!(w.busy() && screen(&w, &ctx).contains("Esc back"));
     keys(&mut w, &ctx, &[KeyCode::Esc]);
     drop(release);
     settle(&mut w, &ctx);

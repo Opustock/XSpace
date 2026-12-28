@@ -199,7 +199,7 @@ impl AccountsPanel {
             Screen::List => (
                 m.get("accounts.ui.title").to_string(),
                 self.list.lines(s),
-                m.get("accounts.ui.keys.list"),
+                &*ui::numbered_keys(m, m.get("accounts.ui.keys.list"), self.list.items.len()),
             ),
             Screen::Actions(i, menu) => (
                 AGENCIES[*i].name.to_string(),
@@ -269,7 +269,7 @@ fn list_menu(ctx: &Ctx) -> Menu {
             Item::new(agency.name).detail(detail)
         })
         .collect();
-    Menu::new(items, false)
+    Menu::new(items, true)
 }
 
 fn actions_menu(ctx: &Ctx, agency: &Agency) -> Menu {

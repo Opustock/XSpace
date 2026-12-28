@@ -331,6 +331,11 @@ impl PhotoWizard {
         if let Some(note) = &self.notice {
             view.body.push(Line::styled(note.clone(), s.fail));
         }
+        if let Screen::Preview(choices) | Screen::Confirm(choices) | Screen::Summary(choices) =
+            &self.screen
+        {
+            view.keys = ui::numbered_keys(m, &view.keys, choices.items.len());
+        }
         view
     }
 }

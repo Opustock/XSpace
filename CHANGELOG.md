@@ -11,6 +11,7 @@ All notable changes to XSpace are recorded here. The format follows
 - Photo results no longer say copies are ready when processing stops or fails.
 - Doctor checks each folder once per visit without replacing an existing file.
 - The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.
+- Esc goes back one step on every screen and closes the command line in one press, and every menu answers to its numbers.
 - Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
 - On macOS and Linux, interrupting the shell restores the terminal and lets active workers clean up.
 

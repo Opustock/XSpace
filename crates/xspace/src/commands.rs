@@ -25,12 +25,13 @@ use crate::{
 };
 
 /// The shell's commands with the key of their description, in the order `/help` lists them.
+/// In the home menu's order, so both lists read the same.
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("/help", "cmd.help"),
-    ("/upload", "cmd.upload"),
     ("/photo", "cmd.photo"),
+    ("/upload", "cmd.upload"),
     ("/accounts", "cmd.accounts"),
     ("/settings", "cmd.settings"),
+    ("/help", "cmd.help"),
     ("/doctor", "cmd.doctor"),
     ("/about", "cmd.about"),
     ("/exit", "cmd.exit"),

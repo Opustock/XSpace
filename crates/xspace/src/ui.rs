@@ -424,6 +424,19 @@ pub fn inner_width(cols: u16) -> usize {
     usize::from(cols.saturating_sub(4))
 }
 
+/// A numbered menu's hint: "↑↓ pick" becomes "↑↓ or 1–3 pick", since its
+/// items answer to their digits.
+pub fn numbered_keys(m: &xspace_core::i18n::Messages, keys: &str, items: usize) -> String {
+    let plain = m.get("keys.pick");
+    match keys.strip_prefix(plain) {
+        Some(rest) if (2..=9).contains(&items) => {
+            let last = items.to_string();
+            format!("{}{rest}", m.fmt("keys.pick_numbered", &[("last", &last)]))
+        }
+        _ => keys.to_owned(),
+    }
+}
+
 pub struct Item {
     pub label: String,
     pub detail: String,
@@ -569,7 +582,7 @@ impl Grid {
         }
     }
 
-    fn is_list(&self) -> bool {
+    pub fn is_list(&self) -> bool {
         self.rows.len() == 1
     }
 
@@ -1207,6 +1220,26 @@ pub(crate) mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_numbered_menu_says_its_digits_in_the_hint() {
+        for (locale, plain, numbered) in [
+            ("en_US", "↑↓ pick · Enter run", "↑↓ or 1–3 pick · Enter run"),
+            (
+                "id_ID",
+                "↑↓ pilih · Enter jalankan",
+                "↑↓ atau 1–3 pilih · Enter jalankan",
+            ),
+        ] {
+            let ctx = crate::context::Ctx::new(None, Some(locale.into()), None);
+            let m = &ctx.msgs;
+            assert_eq!(numbered_keys(m, plain, 3), numbered);
+            for items in [0, 1, 10] {
+                assert_eq!(numbered_keys(m, plain, items), plain);
+            }
+            assert_eq!(numbered_keys(m, "Esc back", 3), "Esc back");
         }
     }
 
