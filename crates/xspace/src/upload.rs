@@ -313,10 +313,12 @@ pub fn details(m: &Messages, plan: &Plan) -> Output {
         let count = m.plural("upload.files", files.len() as u64);
         let refused = m.fmt("upload.refused", &[("files", &count), ("reason", &reason)]);
         o.push(out(Tone::Plain, ""));
-        o.push(out(
-            Tone::Fail,
-            format!("{refused} · {}", agencies.join(", ")),
-        ));
+        // A reason that already names its one agency doesn't need it again.
+        let line = match agencies.as_slice() {
+            [one] if reason.contains(one) => refused,
+            _ => format!("{refused} · {}", agencies.join(", ")),
+        };
+        o.push(out(Tone::Fail, line));
         o.push(out(
             Tone::Dim,
             names_line(m, &bases, scan, &files, usize::MAX),

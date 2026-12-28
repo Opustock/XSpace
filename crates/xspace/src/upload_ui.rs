@@ -1121,6 +1121,7 @@ mod tests {
             );
         }
         t.write("batch/big.jpg", &jpeg(4000, 3000, 1_200_000));
+        t.write("batch/notes.txt", b"x");
         let mut w = UploadWizard::new(&ctx, &t.0.join("batch").display().to_string());
         w.on_key(&ctx, key(KeyCode::Enter));
         for _ in 0..AGENCIES.len() {
@@ -1130,7 +1131,7 @@ mod tests {
         w.on_key(&ctx, key(KeyCode::Enter));
         assert_eq!(w.screen, Screen::Review);
         let check = screen(&w, &ctx);
-        assert!(check.contains("12 · under 4 MP"), "{check}");
+        assert!(check.contains("13 · under 4 MP and 1 more"), "{check}");
         assert!(check.contains("› 1. Send to 4 agencies"), "{check}");
         let step = w.on_key(&ctx, key(KeyCode::Char('2')));
         assert!(step.expand);
@@ -1151,6 +1152,12 @@ mod tests {
             .count();
         assert_eq!(names, 2, "one list per reason: {printed:#?}");
         assert!(printed.iter().all(|l| !l.contains("more")), "{printed:#?}");
+        let txt: Vec<_> = printed
+            .iter()
+            .filter(|l| l.contains(".txt files"))
+            .collect();
+        assert_eq!(txt.len(), AGENCIES.len(), "{printed:#?}");
+        assert!(txt.iter().all(|l| !l.contains(" · ")), "{txt:#?}");
         assert_eq!(w.screen, Screen::Review);
     }
 
