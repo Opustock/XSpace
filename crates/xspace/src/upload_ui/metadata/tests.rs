@@ -262,6 +262,9 @@ fn a_cancelled_check_never_leaves_a_sendable_old_plan() {
     assert!(screen(&w, &ctx).contains("1 MP4 matched"));
     let release = hold(&mut w);
     keys(&mut w, &ctx, &[KeyCode::Char('1')]);
+    assert_eq!(w.screen, Screen::ConfirmSend);
+    assert!(!w.busy());
+    keys(&mut w, &ctx, &[KeyCode::Char('2')]);
     assert!(w.busy() && screen(&w, &ctx).contains("Esc back"));
     keys(&mut w, &ctx, &[KeyCode::Esc]);
     drop(release);
@@ -278,8 +281,11 @@ fn a_missing_or_changed_csv_blocks_send_until_explicitly_checked_again() {
     let csv = t.write("rows.csv", CSV.as_bytes());
     let mut w = review(&t, &ctx);
     choose(&mut w, &ctx, &csv);
-    fs::write(&csv, CSV.replace("Sunrise", "Moonset")).unwrap();
     keys(&mut w, &ctx, &[KeyCode::Enter]);
+    assert!(screen(&w, &ctx).contains("2. Send now"));
+    fs::write(&csv, CSV.replace("Sunrise", "Moonset")).unwrap();
+    keys(&mut w, &ctx, &[KeyCode::Char('2')]);
+    assert_eq!(w.screen, Screen::Review);
     assert!(!w.review.items[SEND].enabled);
     assert_eq!(w.review.items[SEND].label, "Send");
     assert!(screen(&w, &ctx).contains("CSV changed"));

@@ -16,6 +16,7 @@ All notable changes to XSpace are recorded here. The format follows
 - The status line mentions F2 only when its message is cut, and Help notes fn+F2 on Mac keyboards.
 - Scroll through upload details, CSV rows and notices, or press P to read full photo paths before confirming.
 - `/upload` names the folder when you pick agencies, shows the check as a table with the agencies Send will reach, and its details list every file left behind, once per reason.
+- `/upload` asks for confirmation with a file count for each destination and Back selected by default.
 - On macOS and Linux, interrupting the shell restores the terminal and lets active workers clean up.
 
 ## [0.3.1] - 2026-12-27

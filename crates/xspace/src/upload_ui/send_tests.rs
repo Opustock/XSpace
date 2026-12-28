@@ -66,6 +66,11 @@ fn review(ctx: &Ctx, t: &TempDir) -> UploadWizard {
     w
 }
 
+fn confirm_send(w: &mut UploadWizard, ctx: &Ctx) -> Step {
+    assert_eq!(w.screen, Screen::ConfirmSend);
+    w.on_key(ctx, key(KeyCode::Char('2')))
+}
+
 fn draw(view: View) -> String {
     assert!(view.body.iter().all(|l| l.width() <= 76), "{:?}", view.body);
     let (text, height) = tests::drawn(view);
@@ -148,6 +153,34 @@ fn a_shutdown_during_reservation_leaves_the_file_pending() {
 }
 
 #[test]
+fn opening_and_leaving_confirmation_never_reads_a_password_or_reserves_files() {
+    use KeyCode::{Char, Down, Enter, Esc};
+    for (locale, back, send) in [
+        ("en_US", "Back", "Send now"),
+        ("id_ID", "Kembali", "Kirim sekarang"),
+    ] {
+        let t = TempDir::new();
+        t.write("batch/one.mp4", b"one");
+        let mut ctx = context(&t, 1, locale);
+        ctx.store = Box::new(NoRead);
+        let mut w = review(&ctx, &t);
+        for (open, cancel) in [(Enter, Esc), (Char('1'), Enter), (Enter, Char('1'))] {
+            w.on_key(&ctx, key(open));
+            let shown = screen(&w, &ctx);
+            assert!(shown.contains(&format!("› 1. {back}")), "{shown}");
+            assert!(shown.contains(&format!("2. {send}")), "{shown}");
+            if cancel != Enter {
+                w.on_key(&ctx, key(Down));
+            }
+            w.on_key(&ctx, key(cancel));
+            assert_eq!(w.screen, Screen::Review);
+            assert!(!w.busy() && w.plan.is_some());
+        }
+        assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn sending_draws_progress_then_prints_the_same_summary_once() {
     let (_runtime, server) = local(SftpBehavior::default());
     for (lang, sending, finished, counts, name) in [
@@ -172,6 +205,9 @@ fn sending_draws_progress_then_prints_the_same_summary_once() {
         let ctx = context(&t, server.port, lang);
         let mut w = review(&ctx, &t);
         assert_eq!(server.state().files.get(name), None);
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::ConfirmSend);
+        w.on_key(&ctx, key(KeyCode::Down));
         w.on_key(&ctx, key(KeyCode::Enter));
         assert!(w.busy());
         let progress = screen(&w, &ctx);
@@ -451,10 +487,12 @@ fn a_retry_cannot_hide_the_files_waiting_at_another_agency() {
     ] {
         w.on_key(&ctx, key(code));
     }
+    confirm_send(&mut w, &ctx);
     wait(&mut w, &ctx);
     server.state().files.remove("taken.mp4");
     w.on_key(&ctx, key(KeyCode::Char('1')));
     w.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut w, &ctx);
     wait(&mut w, &ctx);
     let shown = screen(&w, &ctx);
     assert_eq!(server.state().whole, ["taken.mp4"]);
@@ -478,11 +516,13 @@ fn a_later_attempt_invalidates_the_earlier_retry_menu_even_with_the_same_failure
     let ctx = context(&t, server.port, "en_US");
     let mut w = review(&ctx, &t);
     w.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut w, &ctx);
     wait(&mut w, &ctx);
     let mut second = UploadWizard::new(&ctx, "");
     for _ in 0..3 {
         second.on_key(&ctx, key(KeyCode::Enter));
     }
+    confirm_send(&mut second, &ctx);
     wait(&mut second, &ctx);
     assert_eq!(server.state().logins, 2);
     let step = w.on_key(&ctx, key(KeyCode::Char('1')));
@@ -535,6 +575,7 @@ fn retry_reviews_only_this_runs_failures_without_resending_successes() {
     let ctx = context(&t, server.port, "en_US");
     let mut w = review(&ctx, &t);
     w.on_key(&ctx, key(KeyCode::Char('1')));
+    confirm_send(&mut w, &ctx);
     wait(&mut w, &ctx);
     let shown = screen(&w, &ctx);
     assert!(
@@ -553,12 +594,17 @@ fn retry_reviews_only_this_runs_failures_without_resending_successes() {
     w.on_key(&ctx, key(KeyCode::Char('1')));
     assert_eq!(w.screen, Screen::Review);
     assert_eq!(w.plan.as_ref().unwrap().previews()[0].bytes, 5);
+    w.on_key(&ctx, key(KeyCode::Enter));
+    assert!(screen(&w, &ctx).contains("1 file"));
+    w.on_key(&ctx, key(KeyCode::Esc));
+    assert_eq!(w.screen, Screen::Review);
     assert_eq!(server.state().logins, 1);
     w.on_key(&ctx, key(KeyCode::Esc));
     assert_eq!(w.screen, Screen::Summary);
     server.state().files.remove("taken.mp4");
     w.on_key(&ctx, key(KeyCode::Char('1')));
     w.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut w, &ctx);
     wait(&mut w, &ctx);
     assert!(screen(&w, &ctx).contains("Upload finished"));
     assert_eq!(server.state().whole, ["other.mp4", "taken.mp4"]);
@@ -688,6 +734,7 @@ fn a_retry_for_another_agency_does_not_need_the_finished_dreamstime_csv() {
             "{shown}"
         );
         w.on_key(&ctx, key(KeyCode::Enter));
+        confirm_send(&mut w, &ctx);
         wait(&mut w, &ctx);
         assert_eq!(w.screen, Screen::Summary);
         if !w.task.as_ref().unwrap().batch.success() {
@@ -712,6 +759,7 @@ fn ctrl_c_and_escape_offer_choices_and_cleanup_outlives_the_stop_key() {
     let mut ctx = context(&t, server.port, "id_ID");
     let mut dialog = Dialog::Upload(Box::new(review(&ctx, &t)));
     dialog.on_key(&mut ctx, key(KeyCode::Enter));
+    dialog.on_key(&mut ctx, key(KeyCode::Char('2')));
     assert!(
         runtime.block_on(server.saw(|s| s.files.get("large.mp4").is_some_and(|f| !f.is_empty())))
     );
@@ -766,6 +814,7 @@ fn finishing_while_the_stop_dialog_is_open_replaces_it_with_the_summary() {
     let ctx = context(&t, server.port, "en_US");
     let mut w = review(&ctx, &t);
     w.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut w, &ctx);
     w.on_key(&ctx, key(KeyCode::Esc));
     assert!(screen(&w, &ctx).contains("Stop uploading?"));
     wait(&mut w, &ctx);
@@ -784,6 +833,7 @@ fn a_soft_stop_finishes_only_the_current_file_and_preserves_the_rest() {
     let ctx = context(&t, server.port, "en_US");
     let mut w = review(&ctx, &t);
     w.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut w, &ctx);
     assert!(runtime.block_on(server.saw(|s| s.files.contains_key("large.mp4"))));
     w.on_key(&ctx, key(KeyCode::Esc));
     w.on_key(&ctx, key(KeyCode::Enter));
@@ -800,6 +850,7 @@ fn a_soft_stop_finishes_only_the_current_file_and_preserves_the_rest() {
     resumed.on_key(&ctx, key(KeyCode::Enter));
     assert_eq!(resumed.plan.as_ref().unwrap().previews()[0].bytes, 1);
     resumed.on_key(&ctx, key(KeyCode::Enter));
+    confirm_send(&mut resumed, &ctx);
     wait(&mut resumed, &ctx);
     assert_eq!(server.state().whole, ["large.mp4", "small.mp4"]);
 }
@@ -911,6 +962,7 @@ fn both_interfaces_send_originals_by_default_and_only_embed_after_confirmation()
             assert!(server.uploaded(remote).is_none());
             assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
             w.on_key(&ctx, key(KeyCode::Char('1')));
+            confirm_send(&mut w, &ctx);
             wait(&mut w, &ctx);
             assert!(
                 w.task.as_ref().unwrap().batch.success(),
@@ -1068,7 +1120,8 @@ fn the_last_review_cannot_send_through_a_lock_taken_in_another_window() {
     let mut first = review(&ctx, &t);
     let lock = review(&ctx, &t).plan.unwrap().reserve().unwrap();
     let release = tests::hold(&mut first);
-    let step = first.on_key(&ctx, key(KeyCode::Enter));
+    first.on_key(&ctx, key(KeyCode::Enter));
+    let step = confirm_send(&mut first, &ctx);
     // The new review is made from the second screen: there's no plan to show meanwhile.
     assert_eq!(first.screen, Screen::Targets);
     assert!(screen(&first, &ctx).contains("Reading the files…"));

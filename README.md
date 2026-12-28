@@ -153,8 +153,8 @@ Service, the shell asks for each password once per session and keeps it in memor
 1. Run `/upload` and add folders or files: type a path or drag them in. Files in subfolders stay behind unless you
    tick the folder's subfolders.
 2. Choose the agencies for each folder. Each folder can go to different agencies.
-3. The check shows what each agency will get and why the rest stays behind, by each agency's own rules. Send from
-   there.
+3. The check shows what each agency will get and why the rest stays behind. Choose **Send** to review the final
+   counts by agency. **Back** is selected first. Choose **Send now** to start.
 4. Progress is shown per agency. Esc or Ctrl+C asks how to stop. "Finish the files in progress, then stop" leaves
    nothing half sent. "Stop now" cuts the transfers and tries to remove the partial files.
 
@@ -178,7 +178,8 @@ How XSpace keeps a batch safe:
 
 By default every agency gets the original file. For videos going to Dreamstime, choose **Dreamstime metadata…**
 on the Check screen in `/upload`, then **Embed metadata from CSV…**. Type, paste or drag in the CSV path and press Enter.
-**See the details** shows the matches one video at a time. After checking them, go back and choose **Send**.
+Choose **See each video's metadata** to check the matches one at a time. Return to the check, choose **Send**,
+then **Send now**.
 
 From the command line, use `--dreamstime-csv`. XSpace adds titles, descriptions and keywords to MP4s on their way
 to Dreamstime. It doesn't edit the source, make a second copy on disk or upload the CSV. Photos and videos for

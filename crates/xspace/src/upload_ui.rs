@@ -48,6 +48,7 @@ enum Screen {
     Sources,
     Targets,
     Review,
+    ConfirmSend,
     Metadata,
     CsvPath,
     Pair(usize),
@@ -85,6 +86,8 @@ pub struct UploadWizard {
     notice: Option<(Tone, String)>,
     grid: Option<Grid>,
     review: Menu,
+    // A retry still needs the summary menu if the user backs out.
+    confirmation: Menu,
     /// The user's selection survives a failed check, never a new upload.
     csv: Option<PathBuf>,
     csv_menu: Menu,
@@ -115,6 +118,13 @@ impl UploadWizard {
             notice: None,
             grid: None,
             review: Menu::new(Vec::new(), true),
+            confirmation: Menu::new(
+                vec![
+                    Item::new(ctx.msgs.get("upload.ui.back")),
+                    Item::new(ctx.msgs.get("upload.ui.send_now")),
+                ],
+                true,
+            ),
             csv: None,
             csv_menu: Menu::new(Vec::new(), true),
             job: None,
@@ -261,6 +271,7 @@ impl UploadWizard {
             Screen::Sources => self.sources_key(ctx, key),
             Screen::Targets => self.targets_key(ctx, key),
             Screen::Review => self.review_key(ctx, key),
+            Screen::ConfirmSend => self.confirm_send_key(ctx, key),
             Screen::Metadata | Screen::CsvPath | Screen::Pair(_) => self.metadata_key(ctx, key),
             Screen::Sending | Screen::Stop | Screen::Summary => self.progress_key(ctx, key),
             _ => match self.history_key(ctx, key) {
@@ -422,7 +433,10 @@ impl UploadWizard {
     fn review_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
         let with_metadata = self.review.items.len() == 4;
         match self.review.on_key(key) {
-            Pick::Chose(SEND) => return self.send(ctx),
+            Pick::Chose(SEND) => {
+                self.confirmation.selected = 0;
+                self.screen = Screen::ConfirmSend;
+            }
             Pick::Chose(1) if with_metadata => self.open_metadata(ctx),
             Pick::Chose(i) if i == 1 + usize::from(with_metadata) => {
                 let plan = self.plan.as_ref().unwrap();
@@ -432,6 +446,19 @@ impl UploadWizard {
                 self.leave_review(ctx);
             }
             Pick::None => (),
+        }
+        Step::stay()
+    }
+
+    fn confirm_send_key(&mut self, ctx: &Ctx, key: KeyEvent) -> Step {
+        let choice = self.confirmation.on_key(key);
+        if choice == Pick::None {
+            return Step::stay();
+        }
+        // A failed check or a cancelled CSV recheck must not leave Send armed.
+        self.screen = Screen::Review;
+        if choice == Pick::Chose(1) {
+            return self.send(ctx);
         }
         Step::stay()
     }
@@ -568,6 +595,18 @@ impl UploadWizard {
                     "upload.ui.keys.review"
                 };
                 ("upload.ui.title.review", keys)
+            }
+            Screen::ConfirmSend => {
+                for p in self.plan.as_ref().unwrap().previews() {
+                    if !p.send.is_empty() {
+                        let count = m.plural("upload.files", p.send.len() as u64);
+                        body.push(Line::raw(ui::spread(p.agency.name, &count, inner.min(32))));
+                    }
+                }
+                body.push(Line::raw(""));
+                focus = Some((body.len() + self.confirmation.selected) as u16);
+                body.extend(self.confirmation.lines(s));
+                ("upload.ui.title.confirm", "upload.ui.keys.confirm")
             }
             Screen::Metadata | Screen::CsvPath | Screen::Pair(_) => {
                 return self.metadata_view(ctx, s, inner);
@@ -1098,6 +1137,38 @@ mod tests {
         assert!(
             check.contains("batch") && check.contains("7 files"),
             "{check}"
+        );
+    }
+
+    #[test]
+    fn confirmation_counts_only_files_going_to_each_destination() {
+        use KeyCode::{Char, Down, Enter};
+        let c = ctx();
+        let t = TempDir::new();
+        t.write("batch/one.mp4", b"video");
+        t.write("batch/two.mp4", b"video");
+        t.write("batch/notes.txt", b"notes");
+        let mut w = UploadWizard::new(&c, t.0.join("batch").to_str().unwrap());
+        w.on_key(&c, key(Enter));
+        for _ in AGENCIES {
+            w.on_key(&c, key(Char(' ')));
+            w.on_key(&c, key(Down));
+        }
+        w.on_key(&c, key(Enter));
+        w.on_key(&c, key(Enter));
+        let shown = drawn_at(w.view(&c, &Styles::new(false), 40), 40, 9);
+        for name in ["Adobe Stock", "Dreamstime", "Shutterstock"] {
+            assert!(
+                shown
+                    .lines()
+                    .any(|l| l.contains(name) && l.contains("2 files")),
+                "{shown}"
+            );
+        }
+        assert!(!shown.contains("Vecteezy"), "{shown}");
+        assert!(
+            shown.contains("› 1. Back") && shown.contains("2. Send now"),
+            "{shown}"
         );
     }
 
