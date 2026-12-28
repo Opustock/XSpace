@@ -62,21 +62,18 @@ impl PhotoWizard {
         match &self.screen {
             Screen::Source(field) => {
                 view.title = m.get("photo.step.source").into();
-                view.body.push(step_banner(m, "photo.steps.source", s));
-                view.body.push(Line::raw(""));
                 view.body
                     .push(Line::styled(m.get("photo.source_hint").to_owned(), s.dim));
                 view.body
                     .push(Line::styled(m.get("photo.source_detail").to_owned(), s.dim));
                 view.body.push(Line::raw(""));
                 let (lines, cursor) = field.lines(s, width, m.get("photo.source"));
+                view.cursor = Some((view.body.len() as u16, cursor));
                 view.body.extend(lines);
-                view.cursor = Some((5, cursor));
                 view.keys = m.get("photo.keys.path").into();
             }
             Screen::Settings(settings) => {
                 view.title = m.get("photo.step.settings").into();
-                view.body.push(step_banner(m, "photo.steps.settings", s));
                 view.body.push(path(m, "photo.source", &self.source, width));
                 view.body.push(Line::raw(""));
                 view.body
@@ -158,7 +155,6 @@ impl PhotoWizard {
             }
             Screen::Reading(_) => {
                 view.title = m.get("photo.step.preview").into();
-                view.body.push(step_banner(m, "photo.steps.preview", s));
                 view.body.push(path(m, "photo.source", &self.source, width));
                 view.body.push(Line::raw(""));
                 view.body.push(Line::styled(
@@ -179,51 +175,49 @@ impl PhotoWizard {
                 } else {
                     m.get("photo.step.preview").into()
                 };
-                view.body.push(step_banner(
-                    m,
-                    if confirming {
-                        "photo.steps.confirm"
-                    } else {
-                        "photo.steps.preview"
-                    },
-                    s,
-                ));
                 view.body.push(path(m, "photo.source", &self.source, width));
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
-                view.body.extend(
-                    text::review(m, plan, self.size)
-                        .into_iter()
-                        .map(|o| line(s, o)),
-                );
-                // At 80×24 the workspace leaves 17 body rows. Keep the paths and
-                // warnings above the menu; Details already lists every file.
-                if !confirming && let Some(first) = plan.entries().first() {
-                    let label = m.get("photo.files");
-                    let name = ui::fit_left(
-                        &text::name(first),
-                        width.saturating_sub(ui::width(label) + 2),
-                    );
-                    view.body.push(Line::raw(format!("{label}: {name}")));
-                    if plan.entries().len() > 1 {
-                        view.body.push(Line::styled(
-                            m.fmt(
-                                "photo.more_files",
-                                &[("n", &m.count((plan.entries().len() - 1) as u64))],
-                            ),
-                            s.dim,
-                        ));
-                    }
-                }
                 if confirming {
+                    // The check just above showed the counts and warnings; ask
+                    // only what will be written where.
                     let rejected = plan.counts().rejected;
                     let question = if rejected == 0 {
-                        m.get("photo.confirm").to_owned()
+                        m.plural("photo.confirm", plan.counts().ready as u64)
                     } else {
                         m.fmt("photo.partial", &[("n", &m.count(rejected as u64))])
                     };
                     view.body.push(Line::raw(""));
                     view.body.push(Line::styled(question, s.warn));
+                    if rejected == 0 {
+                        view.body
+                            .push(Line::styled(m.get("photo.confirm_note").to_owned(), s.dim));
+                    }
+                } else {
+                    view.body.extend(
+                        text::review_brief(m, plan, self.size)
+                            .into_iter()
+                            .map(|o| line(s, o)),
+                    );
+                    // Keep the paths and warnings above the menu; Details lists
+                    // every file.
+                    if let Some(first) = plan.entries().first() {
+                        let label = m.get("photo.files");
+                        let name = ui::fit_left(
+                            &text::name(first),
+                            width.saturating_sub(ui::width(label) + 2),
+                        );
+                        view.body.push(Line::raw(format!("{label}: {name}")));
+                        if plan.entries().len() > 1 {
+                            view.body.push(Line::styled(
+                                m.fmt(
+                                    "photo.more_files",
+                                    &[("n", &m.count((plan.entries().len() - 1) as u64))],
+                                ),
+                                s.dim,
+                            ));
+                        }
+                    }
                 }
                 menu(&mut view, choices, s);
                 if confirming {
@@ -300,13 +294,10 @@ impl PhotoWizard {
                     && counts.saved > 0
                     && counts.failed == 0
                     && counts.left == 0;
-                if complete {
-                    view.body.push(step_banner(m, "photo.steps.done", s));
-                }
                 view.body
                     .push(path(m, "photo.output", plan.output(), width));
                 view.body.extend(
-                    text::summary(m, plan, report)
+                    text::summary_brief(m, plan, report)
                         .into_iter()
                         .map(|o| line(s, o)),
                 );

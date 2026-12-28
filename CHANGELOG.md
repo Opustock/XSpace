@@ -7,7 +7,7 @@ All notable changes to XSpace are recorded here. The format follows
 ## [Unreleased]
 
 - The interactive shell is a full-screen workspace: home, Photo, Upload, Accounts, Settings and Help share one layout, keys and status line.
-- `/photo` keeps the output folder and metadata warnings visible before confirmation, and Esc discards folder edits.
+- `/photo` takes three steps, shows both folders and the metadata warnings before it asks, leaves out counts of zero, and Esc discards folder edits.
 - Photo results no longer say copies are ready when processing stops or fails.
 - Doctor checks each folder once per visit without replacing an existing file.
 - The home menu follows language changes, Esc twice exits, and reopening the command line keeps its history.

@@ -67,7 +67,7 @@ fn settings_follow_the_selected_line_in_short_terminals() {
 }
 
 #[test]
-fn review_and_confirmation_keep_both_paths_counts_and_warnings_above_the_menu() {
+fn the_check_keeps_counts_and_warnings_and_the_question_keeps_both_paths() {
     for locale in ["en_US", "id_ID"] {
         let mut c = Ctx::new(None, Some(locale.into()), None);
         let (_temp, dir) = batch();
@@ -78,27 +78,45 @@ fn review_and_confirmation_keep_both_paths_counts_and_warnings_above_the_menu() 
                 fs::write(dir.join(format!("{i}.jpg")), &jpeg).unwrap();
             }
             previous = count;
+            let n = count.to_string();
             let mut ws = settings(&mut c, &dir);
             for step in ["photo.step.preview", "photo.step.confirm"] {
                 press(&mut ws, &mut c, &[Enter]);
                 let screen = drawn(&mut ws, &c, 80, 24);
                 let m = &c.msgs;
-                for k in [step, "photo.notice", "photo.omitted", "photo.safe"] {
-                    assert!(screen.contains(m.get(k)), "{locale} {count} {step}: {k}");
-                }
+                assert!(screen.contains(m.get(step)), "{locale} {count}: {step}");
                 for k in ["photo.source", "photo.output"] {
                     assert!(screen.contains(&format!("{}: ", m.get(k))), "{step}: {k}");
                 }
                 assert!(screen.contains("Edited"));
                 assert!(screen.contains(&m.plural("photo.process", count)));
-                assert!(screen.contains(&m.fmt(
-                    "photo.ready",
-                    &[
-                        ("ready", &count.to_string()),
-                        ("resize", "0"),
-                        ("assumed", &count.to_string())
-                    ]
-                )));
+                let warnings = ["photo.notice", "photo.omitted", "photo.safe"];
+                if step == "photo.step.preview" {
+                    for k in warnings {
+                        assert!(screen.contains(m.get(k)), "{locale} {count}: {k}");
+                    }
+                    let ready = [("photo.count.ready", &n), ("photo.count.assumed", &n)]
+                        .map(|(k, v)| m.fmt(k, &[("n", v)]))
+                        .join(" · ");
+                    assert!(screen.contains(&ready), "{screen}");
+                    for k in [
+                        "photo.count.resize",
+                        "photo.count.existing",
+                        "photo.count.rejected",
+                    ] {
+                        let label = m.get(k).split(':').next().unwrap();
+                        assert!(!screen.contains(label), "{locale}: {k} is zero");
+                    }
+                } else {
+                    assert!(
+                        screen.contains(&m.plural("photo.confirm", count)),
+                        "{screen}"
+                    );
+                    assert!(
+                        warnings.iter().all(|k| !screen.contains(m.get(k))),
+                        "{screen}"
+                    );
+                }
             }
             press(&mut ws, &mut c, &[Enter]);
             assert!(!dir.join("Edited").exists());
@@ -127,7 +145,22 @@ fn a_missing_source_does_not_produce_a_success_banner() {
     fs::rename(&dir, dir.with_file_name("moved")).unwrap();
     press(&mut ws, &mut c, &[Char('2')]);
     let screen = drawn(&mut ws, &c, 80, 24);
-    assert!(screen.contains("Saved: 0"));
+    assert!(screen.contains(c.msgs.get("photo.saved_none")), "{screen}");
     assert!(!screen.contains(c.msgs.get("photo.done_hint")));
-    assert!(!screen.contains(c.msgs.get("photo.steps.done")));
+    assert!(!screen.contains("copies saved"));
+}
+
+#[test]
+fn the_result_names_the_copies_and_leaves_out_counts_of_zero() {
+    let mut c = ctx();
+    let (_temp, dir) = batch();
+    let mut ws = settings(&mut c, &dir);
+    press(&mut ws, &mut c, &[Enter, Enter, Down, Enter]);
+    let screen = drawn(&mut ws, &c, 80, 24);
+    assert!(screen.contains("2 copies saved · "), "{screen}");
+    assert!(screen.contains(c.msgs.get("photo.done_hint")), "{screen}");
+    for word in ["Skipped", "Failed", "Not started", "Over 45 MB", "Saved: "] {
+        assert!(!screen.contains(word), "{word}: {screen}");
+    }
+    assert!(dir.join("Edited").join("one.jpg").exists());
 }

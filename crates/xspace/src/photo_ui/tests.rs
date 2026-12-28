@@ -98,7 +98,8 @@ fn paste_size_review_details_and_summary_fit_the_box_in_both_languages() {
         press(&mut w, &c, KeyCode::Esc);
         assert!(!dir.join("Edited-50MP").exists());
         press(&mut w, &c, KeyCode::Char('1'));
-        assert!(shown(&w, &c).contains(m.get("photo.confirm")));
+        let ready = w.plan().counts().ready as u64;
+        assert!(shown(&w, &c).contains(&m.plural("photo.confirm", ready)));
         assert!(!dir.join("Edited-50MP").exists());
         press(&mut w, &c, KeyCode::Char('2'));
         assert!(w.writing());
@@ -171,7 +172,7 @@ fn rejected_files_require_an_explicit_choice_before_processing_the_rest() {
     settle(&mut w, &c);
     let screen = shown(&w, &c);
     assert!(
-        screen.contains("Tersimpan: 2") && screen.contains("Gagal: 1"),
+        screen.contains("2 salinan tersimpan") && screen.contains("Gagal: 1"),
         "{screen}"
     );
     assert!(!dir.join("Edited/bad.jpg").exists());
@@ -402,7 +403,11 @@ fn confirmation_shows_both_paths_without_writing() {
     settle(&mut w, &c);
     press(&mut w, &c, KeyCode::Char('1'));
     let screen = shown(&w, &c);
-    assert!(screen.contains(c.msgs.get("photo.confirm")), "{screen}");
+    let ready = w.plan().counts().ready as u64;
+    assert!(
+        screen.contains(&c.msgs.plural("photo.confirm", ready)),
+        "{screen}"
+    );
     assert!(
         screen.contains("new folder")
             || screen.contains(&text::path(&dest)[..12.min(text::path(&dest).len())]),
@@ -491,26 +496,26 @@ fn the_photo_flow_shows_each_step_on_a_full_screen_pane() {
     let mut w = PhotoWizard::new(&c, dir.to_str().unwrap());
     let source = shown(&w, &c);
     assert!(
-        source.contains("1/4") && source.contains("Choose photos"),
+        source.contains("1/3") && source.contains("Choose photos"),
         "{source}"
     );
     press(&mut w, &c, KeyCode::Enter);
     let settings = shown(&w, &c);
     assert!(
-        settings.contains("2/4") && settings.contains("Edited"),
+        settings.contains("2/3") && settings.contains("Edited"),
         "{settings}"
     );
     press(&mut w, &c, KeyCode::Enter);
     settle(&mut w, &c);
     let preview = shown(&w, &c);
     assert!(
-        preview.contains("3/4") && preview.contains("one.jpg"),
+        preview.contains("3/3 Check") && preview.contains("one.jpg"),
         "{preview}"
     );
     press(&mut w, &c, KeyCode::Char('1'));
     let confirm = shown(&w, &c);
     assert!(
-        confirm.contains("4/4") && confirm.contains("Create the copies"),
+        confirm.contains("3/3 Confirm") && confirm.contains("Create 2 copies"),
         "{confirm}"
     );
 }

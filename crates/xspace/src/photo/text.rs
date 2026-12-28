@@ -78,39 +78,74 @@ pub fn size_label(m: &Messages, size: Size) -> &str {
 }
 
 pub fn review(m: &Messages, plan: &Plan, size: Size) -> Output {
+    review_lines(m, plan, size, false)
+}
+
+/// The shell's review: counts of zero are left out, as is a line with none.
+pub fn review_brief(m: &Messages, plan: &Plan, size: Size) -> Output {
+    review_lines(m, plan, size, true)
+}
+
+fn review_lines(m: &Messages, plan: &Plan, size: Size, brief: bool) -> Output {
     let c = plan.counts();
-    let mut lines = vec![
-        out(
-            Tone::Plain,
-            m.fmt("photo.settings", &[("size", size_label(m, size))]),
-        ),
-        out(
-            Tone::Plain,
-            m.fmt(
-                "photo.ready",
-                &[
-                    ("ready", &m.count(c.ready as u64)),
-                    ("resize", &m.count(c.resize as u64)),
-                    ("assumed", &m.count(c.assumed_srgb as u64)),
-                ],
+    let skips_tone = if c.rejected == 0 {
+        Tone::Plain
+    } else {
+        Tone::Warn
+    };
+    let settings = out(
+        Tone::Plain,
+        m.fmt("photo.settings", &[("size", size_label(m, size))]),
+    );
+    let mut lines = if brief {
+        let ready = counts(
+            m,
+            &[
+                ("photo.count.ready", c.ready as u64, true),
+                ("photo.count.resize", c.resize as u64, false),
+                ("photo.count.assumed", c.assumed_srgb as u64, false),
+            ],
+        );
+        let skips = counts(
+            m,
+            &[
+                ("photo.count.existing", c.existing as u64, false),
+                ("photo.count.other", c.other as u64, false),
+                ("photo.count.rejected", c.rejected as u64, false),
+            ],
+        );
+        let mut lines = vec![settings, out(Tone::Plain, ready)];
+        if !skips.is_empty() {
+            lines.push(out(skips_tone, skips));
+        }
+        lines
+    } else {
+        vec![
+            settings,
+            out(
+                Tone::Plain,
+                m.fmt(
+                    "photo.ready",
+                    &[
+                        ("ready", &m.count(c.ready as u64)),
+                        ("resize", &m.count(c.resize as u64)),
+                        ("assumed", &m.count(c.assumed_srgb as u64)),
+                    ],
+                ),
             ),
-        ),
-        out(
-            if c.rejected == 0 {
-                Tone::Plain
-            } else {
-                Tone::Warn
-            },
-            m.fmt(
-                "photo.skips",
-                &[
-                    ("existing", &m.count(c.existing as u64)),
-                    ("other", &m.count(c.other as u64)),
-                    ("rejected", &m.count(c.rejected as u64)),
-                ],
+            out(
+                skips_tone,
+                m.fmt(
+                    "photo.skips",
+                    &[
+                        ("existing", &m.count(c.existing as u64)),
+                        ("other", &m.count(c.other as u64)),
+                        ("rejected", &m.count(c.rejected as u64)),
+                    ],
+                ),
             ),
-        ),
-    ];
+        ]
+    };
     if c.ready == 0 {
         let key = if c.existing + c.rejected == 0 {
             "photo.empty"
@@ -124,6 +159,16 @@ pub fn review(m: &Messages, plan: &Plan, size: Size) -> Output {
         lines.push(out(Tone::Dim, m.get("photo.safe")));
     }
     lines
+}
+
+/// "Ready: 3 · Rejected: 1": each count that isn't zero, or is always shown.
+fn counts(m: &Messages, parts: &[(&str, u64, bool)]) -> String {
+    parts
+        .iter()
+        .filter(|&&(_, n, always)| always || n > 0)
+        .map(|&(key, n, _)| m.fmt(key, &[("n", &m.count(n))]))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn dimensions(d: Dimensions) -> String {
@@ -209,19 +254,69 @@ impl Totals {
     }
 }
 
-pub fn summary(m: &Messages, plan: &Plan, report: &Report) -> Output {
+/// The shell's result: what was saved, then only the counts that need a look.
+pub fn summary_brief(m: &Messages, plan: &Plan, report: &Report) -> Output {
     let t = Totals::new(plan, report);
-    let mut lines = Vec::new();
-    if let Some(stop) = report.stop {
+    let mut lines = stop_line(m, report);
+    let saved = if t.saved == 0 {
+        m.get("photo.saved_none").to_owned()
+    } else {
+        m.plural("photo.saved", t.saved)
+            .replace("{size}", &m.size(t.bytes))
+    };
+    lines.push(out(
+        if t.failed > 0 {
+            Tone::Fail
+        } else {
+            Tone::Plain
+        },
+        saved,
+    ));
+    let rest = counts(
+        m,
+        &[
+            ("photo.count.skipped", t.skipped, false),
+            ("photo.count.failed", t.failed, false),
+            ("photo.count.left", t.left, false),
+        ],
+    );
+    if !rest.is_empty() {
+        let tone = if t.failed > 0 {
+            Tone::Fail
+        } else {
+            Tone::Plain
+        };
+        lines.push(out(tone, rest));
+    }
+    if t.large > 0 {
         lines.push(out(
             Tone::Warn,
-            m.get(match stop {
-                Stop::Requested => "photo.stopped",
-                Stop::SourceDirectory => "photo.stopped_source",
-                Stop::Destination => "photo.stopped_output",
-            }),
+            m.fmt("photo.count.large", &[("n", &m.count(t.large))]),
         ));
     }
+    lines
+}
+
+fn stop_line(m: &Messages, report: &Report) -> Output {
+    report
+        .stop
+        .map(|stop| {
+            out(
+                Tone::Warn,
+                m.get(match stop {
+                    Stop::Requested => "photo.stopped",
+                    Stop::SourceDirectory => "photo.stopped_source",
+                    Stop::Destination => "photo.stopped_output",
+                }),
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
+pub fn summary(m: &Messages, plan: &Plan, report: &Report) -> Output {
+    let t = Totals::new(plan, report);
+    let mut lines = stop_line(m, report);
     lines.push(out(
         if t.failed > 0 {
             Tone::Fail
