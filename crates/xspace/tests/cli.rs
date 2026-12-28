@@ -210,6 +210,28 @@ fn batch(t: &TempDir) -> PathBuf {
 }
 
 #[test]
+fn the_command_line_names_ten_files_then_counts_the_rest() {
+    let t = TempDir::new();
+    let batch = t.0.join("batch");
+    for i in 1..=12 {
+        write(
+            &batch.join(format!("small-{i:02}.jpg")),
+            &jpeg(1000, 1000, 3, 1_200_000),
+        );
+    }
+    let args = [
+        "upload",
+        batch.to_str().unwrap(),
+        "--to",
+        "shutterstock",
+        "--dry-run",
+    ];
+    let text = stdout(&xspace(&t.0, &args));
+    assert!(text.contains("small-10.jpg and 2 more"), "{text}");
+    assert!(!text.contains("small-11.jpg"), "{text}");
+}
+
+#[test]
 fn upload_previews_what_each_agency_would_take() {
     let t = TempDir::new();
     let batch = batch(&t);

@@ -249,7 +249,7 @@ pub fn needs_exclusive_folder(plan: &Plan) -> bool {
         .any(|p| !p.send.is_empty() && p.agency.protocol == agency::Protocol::Ftps)
 }
 
-/// What each source holds and what each agency would get, for both interfaces.
+/// What each source holds and what each agency would get, for `xspace upload`.
 pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
     let bases: Vec<_> = plan.sources().iter().map(|s| s.path.clone()).collect();
     let scan = plan.scan();
@@ -528,7 +528,7 @@ fn number(m: &Messages, value: f64) -> String {
     }
 }
 
-/// The files' names, indented, up to `NAMES_SHOWN` and then how many more.
+/// The files' names, indented, up to `limit` and then how many more.
 fn names_line(
     m: &Messages,
     bases: &[PathBuf],

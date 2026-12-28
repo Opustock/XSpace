@@ -381,8 +381,6 @@
 "upload.ui.details" = "See the details"
 "upload.ui.back" = "Back"
 "upload.ui.untested" = "not tried yet"
-"upload.ui.nothing" = "nothing to send"
-"upload.ui.refused" = "{files} not sent"
 "upload.ui.cautions.one" = "{n} file with a warning"
 "upload.ui.cautions.other" = "{n} files with warnings"
 "upload.ui.keys.sources" = "↑↓ pick · Enter open · Space check · Del remove · Esc back"

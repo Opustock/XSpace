@@ -381,8 +381,6 @@
 "upload.ui.details" = "Lihat rincian"
 "upload.ui.back" = "Kembali"
 "upload.ui.untested" = "belum teruji"
-"upload.ui.nothing" = "tidak ada yang dikirim"
-"upload.ui.refused" = "{files} tidak dikirim"
 "upload.ui.cautions.one" = "{n} berkas dengan peringatan"
 "upload.ui.cautions.other" = "{n} berkas dengan peringatan"
 "upload.ui.keys.sources" = "↑↓ pilih · Enter buka · Spasi centang · Del hapus · Esc kembali"

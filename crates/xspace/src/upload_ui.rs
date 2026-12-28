@@ -225,21 +225,13 @@ impl UploadWizard {
 
     /// A source's path with its files and size on the right.
     fn source_line(&self, ctx: &Ctx, i: usize, mark: &str, inner: usize) -> String {
-        let m = &ctx.msgs;
-        let report = &self.scan.sources[i];
-        let detail = m.fmt(
-            "upload.ui.source",
-            &[
-                ("files", &m.plural("upload.files", report.files as u64)),
-                ("size", &m.size(report.bytes)),
-            ],
-        );
-        let room = inner.saturating_sub(ui::width(&detail) + 4);
-        let path = ui::fit_left(
-            &upload::escaped(&paths::display(&self.sources[i].path)),
-            room,
-        );
-        ui::spread(&format!("{mark}{path}"), &detail, inner)
+        source_text(
+            ctx,
+            &self.sources[i].path,
+            &self.scan.sources[i],
+            mark,
+            inner,
+        )
     }
 
     fn index_of(&self, row: Row) -> usize {
@@ -601,17 +593,23 @@ impl UploadWizard {
         }
     }
 
-    /// One line per agency with what it would get, and a line under it for what
-    /// it wouldn't.
     /// The check: the sources, then one row per agency with what goes and
     /// the main reason for what stays; Details lists every file.
     fn review_lines(&self, ctx: &Ctx, s: &Styles, inner: usize) -> Vec<Line<'static>> {
         let m = &ctx.msgs;
         let plan = self.plan.as_ref().unwrap();
-        let mut lines: Vec<Line<'static>> = (0..self.sources.len())
-            .map(|i| Line::styled(self.source_line(ctx, i, "", inner), s.dim))
+        // The plan's own sources: a resumed upload never filled the wizard's.
+        let mut lines: Vec<Line<'static>> = plan
+            .sources()
+            .iter()
+            .zip(&plan.scan().sources)
+            .map(|(source, report)| {
+                Line::styled(source_text(ctx, &source.path, report, "", inner), s.dim)
+            })
             .collect();
-        lines.push(Line::raw(""));
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
         let previews = plan.previews();
         let rows: Vec<[String; 3]> = previews
             .iter()
@@ -633,7 +631,9 @@ impl UploadWizard {
                     )
                 };
                 let groups = upload::refusal_groups(m, plan.scan(), p);
-                let left = match groups.first() {
+                // The reason that leaves the most files behind; ties go to the first.
+                let main = groups.iter().rev().max_by_key(|(_, files)| files.len());
+                let left = match main {
                     None => String::new(),
                     Some((reason, _)) => {
                         let mut text = format!("{} · {reason}", m.count(p.refused.len() as u64));
@@ -666,13 +666,7 @@ impl UploadWizard {
             let pad = |text: &str, to: usize| {
                 format!("{text}{}", " ".repeat(to.saturating_sub(ui::width(text))))
             };
-            let room = inner.saturating_sub(first + second);
-            let last = if ui::width(&cells[2]) > room {
-                let cut: String = cells[2].chars().take(room.saturating_sub(1)).collect();
-                format!("{cut}…")
-            } else {
-                cells[2].clone()
-            };
+            let last = fit_right(&cells[2], inner.saturating_sub(first + second));
             format!("{}{}{last}", pad(&cells[0], first), pad(&cells[1], second))
         };
         lines.push(Line::styled(row(&header), s.dim));
@@ -717,6 +711,45 @@ impl UploadWizard {
         }
         lines
     }
+}
+
+/// A source's path with its files and size on the right.
+fn source_text(
+    ctx: &Ctx,
+    path: &std::path::Path,
+    report: &scan::SourceReport,
+    mark: &str,
+    inner: usize,
+) -> String {
+    let m = &ctx.msgs;
+    let detail = m.fmt(
+        "upload.ui.source",
+        &[
+            ("files", &m.plural("upload.files", report.files as u64)),
+            ("size", &m.size(report.bytes)),
+        ],
+    );
+    let room = inner.saturating_sub(ui::width(&detail) + 4);
+    let path = ui::fit_left(&upload::escaped(&paths::display(path)), room);
+    ui::spread(&format!("{mark}{path}"), &detail, inner)
+}
+
+/// `text` cut to `room` columns, with "…" when cut.
+fn fit_right(text: &str, room: usize) -> String {
+    if ui::width(text) <= room {
+        return text.to_owned();
+    }
+    let mut cut = String::new();
+    for c in text.chars() {
+        if ui::width(&cut) + ui::width(&c.to_string()) + 1 > room {
+            break;
+        }
+        cut.push(c);
+    }
+    if room > 0 {
+        cut.push('…');
+    }
+    cut
 }
 
 /// The check's menu. Send says how many agencies it reaches.
@@ -1042,6 +1075,42 @@ mod tests {
     }
 
     #[test]
+    fn the_check_shows_the_reason_that_leaves_most_files_behind() {
+        let mut ctx = ctx();
+        ctx.config.accounts.retain(|id, _| id == "shutterstock");
+        let t = TempDir::new();
+        t.write("batch/a-notes.txt", b"x");
+        for i in 1..=5 {
+            t.write(
+                &format!("batch/small-{i}.jpg"),
+                &jpeg(1000, 1000, 1_200_000),
+            );
+        }
+        t.write("batch/big.jpg", &jpeg(4000, 3000, 1_200_000));
+        let mut w = UploadWizard::new(&ctx, &t.0.join("batch").display().to_string());
+        w.on_key(&ctx, key(KeyCode::Enter));
+        w.on_key(&ctx, key(KeyCode::Char(' ')));
+        w.on_key(&ctx, key(KeyCode::Down));
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Review);
+        let check = screen(&w, &ctx);
+        assert!(check.contains("6 · under 4 MP and 1 more"), "{check}");
+        assert!(
+            check.contains("batch") && check.contains("7 files"),
+            "{check}"
+        );
+    }
+
+    #[test]
+    fn a_long_cell_is_cut_by_columns() {
+        assert_eq!(fit_right("abcdef", 6), "abcdef");
+        assert_eq!(fit_right("abcdef", 4), "abc…");
+        assert_eq!(fit_right("写真写真", 5), "写真…");
+        assert_eq!(ui::width(&fit_right("写真写真", 4)), 3);
+        assert_eq!(fit_right("abc", 0), "");
+    }
+
+    #[test]
     fn details_name_each_reason_once_with_every_file_and_esc_returns_to_the_check() {
         let ctx = ctx();
         let t = TempDir::new();
@@ -1316,7 +1385,10 @@ mod tests {
                     w.notice
                 );
                 assert_eq!(w.plan.as_ref().unwrap().previews()[0].send.len(), count);
-                assert!(drawn_history(&w, &ctx).contains("Shutterstock"));
+                let check = drawn_history(&w, &ctx);
+                assert!(check.contains("Shutterstock"), "{check}");
+                let name = folder.file_name().unwrap().to_string_lossy();
+                assert!(check.contains(&*name), "the plan names the folder: {check}");
                 w.on_key(&ctx, key(KeyCode::Esc));
                 assert_eq!(w.screen, Screen::Actions);
             }
