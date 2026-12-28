@@ -279,6 +279,62 @@ pub fn report(m: &Messages, plan: &Plan) -> (Output, bool) {
     (o, problems)
 }
 
+/// The shell's details: what each agency gets, then each reason once, with
+/// the agencies it holds for and every file it leaves behind.
+pub fn details(m: &Messages, plan: &Plan) -> Output {
+    let bases: Vec<_> = plan.sources().iter().map(|s| s.path.clone()).collect();
+    let scan = plan.scan();
+    let mut o = vec![out(Tone::Title, m.get("upload.title"))];
+    source_lines(m, &bases, scan, &mut o);
+    if scan.files.is_empty() {
+        o.push(out(Tone::Warn, m.get("upload.no_files")));
+    }
+    let mut groups: Vec<(String, Vec<usize>, Vec<&str>)> = Vec::new();
+    for p in plan.previews() {
+        o.push(out(Tone::Plain, ""));
+        agency_head(m, p, &mut o);
+        caution_lines(m, &bases, scan, p, &mut o, usize::MAX);
+        o.extend(
+            notices(m, plan.notes(p.agency))
+                .into_iter()
+                .map(|text| out(Tone::Warn, text)),
+        );
+        for (reason, files) in refusal_groups(m, scan, p) {
+            match groups
+                .iter_mut()
+                .find(|(r, f, _)| *r == reason && *f == files)
+            {
+                Some((_, _, agencies)) => agencies.push(p.agency.name),
+                None => groups.push((reason, files, vec![p.agency.name])),
+            }
+        }
+    }
+    for (reason, files, agencies) in groups {
+        let count = m.plural("upload.files", files.len() as u64);
+        let refused = m.fmt("upload.refused", &[("files", &count), ("reason", &reason)]);
+        o.push(out(Tone::Plain, ""));
+        o.push(out(
+            Tone::Fail,
+            format!("{refused} · {}", agencies.join(", ")),
+        ));
+        o.push(out(
+            Tone::Dim,
+            names_line(m, &bases, scan, &files, usize::MAX),
+        ));
+    }
+    if let Some(line) = metadata::summary(m, plan) {
+        o.push(out(Tone::Plain, ""));
+        o.push(line);
+    }
+    if plan.has_held_files() {
+        o.push(out(Tone::Warn, m.get("upload.record.hold")));
+    }
+    if needs_exclusive_folder(plan) {
+        o.push(out(Tone::Warn, m.get("upload.send.exclusive")));
+    }
+    o
+}
+
 /// One line per source, and whether any source was wrong.
 fn source_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, o: &mut Output) -> bool {
     let mut problems = false;
@@ -338,6 +394,23 @@ fn source_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, o: &mut Output) ->
 }
 
 fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview, o: &mut Output) {
+    agency_head(m, p, o);
+    for (reason, files) in refusal_groups(m, scan, p) {
+        let count = m.plural("upload.files", files.len() as u64);
+        o.push(out(
+            Tone::Fail,
+            m.fmt("upload.refused", &[("files", &count), ("reason", &reason)]),
+        ));
+        o.push(out(
+            Tone::Dim,
+            names_line(m, bases, scan, &files, NAMES_SHOWN),
+        ));
+    }
+    caution_lines(m, bases, scan, p, o, NAMES_SHOWN);
+}
+
+/// What an agency gets, and whether XSpace has tried it yet.
+fn agency_head(m: &Messages, p: &AgencyPreview, o: &mut Output) {
     let agency = p.agency.name;
     let title = if p.send.is_empty() {
         m.fmt("upload.agency_nothing", &[("agency", agency)])
@@ -356,8 +429,10 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
             m.fmt("upload.untested", &[("agency", agency)]),
         ));
     }
+}
 
-    // Refusals with the same reason go together, in the order they first appear.
+/// An agency's refusals by reason, in the order each reason first appears.
+pub fn refusal_groups(m: &Messages, scan: &Scan, p: &AgencyPreview) -> Vec<(String, Vec<usize>)> {
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, refusal) in &p.refused {
         let reason = reason_text(m, p.agency, &scan.files[*i], refusal);
@@ -366,16 +441,19 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
             None => groups.push((reason, vec![*i])),
         }
     }
-    for (reason, files) in groups {
-        let count = m.plural("upload.files", files.len() as u64);
-        o.push(out(
-            Tone::Fail,
-            m.fmt("upload.refused", &[("files", &count), ("reason", &reason)]),
-        ));
-        o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
-    }
+    groups
+}
 
-    // Cautions likewise, each kind once.
+fn caution_lines(
+    m: &Messages,
+    bases: &[PathBuf],
+    scan: &Scan,
+    p: &AgencyPreview,
+    o: &mut Output,
+    limit: usize,
+) {
+    let agency = p.agency.name;
+    // Each kind once.
     let mut cautions: Vec<(Caution, Vec<usize>)> = Vec::new();
     for (i, caution) in &p.cautions {
         match cautions.iter_mut().find(|(c, _)| c == caution) {
@@ -406,7 +484,7 @@ fn agency_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, p: &AgencyPreview,
             ),
         };
         o.push(out(Tone::Warn, text));
-        o.push(out(Tone::Dim, names_line(m, bases, scan, &files)));
+        o.push(out(Tone::Dim, names_line(m, bases, scan, &files, limit)));
     }
 }
 
@@ -451,15 +529,21 @@ fn number(m: &Messages, value: f64) -> String {
 }
 
 /// The files' names, indented, up to `NAMES_SHOWN` and then how many more.
-fn names_line(m: &Messages, bases: &[PathBuf], scan: &Scan, files: &[usize]) -> String {
+fn names_line(
+    m: &Messages,
+    bases: &[PathBuf],
+    scan: &Scan,
+    files: &[usize],
+    limit: usize,
+) -> String {
     let shown: Vec<String> = files
         .iter()
-        .take(NAMES_SHOWN)
+        .take(limit)
         .map(|&i| shown_name(&scan.files[i], &bases[scan.files[i].source]))
         .collect();
     let mut line = format!("  {}", shown.join(", "));
-    if files.len() > NAMES_SHOWN {
-        let more = m.count((files.len() - NAMES_SHOWN) as u64);
+    if files.len() > limit {
+        let more = m.count((files.len() - limit) as u64);
         line.push(' ');
         line.push_str(&m.fmt("upload.more", &[("count", &more)]));
     }

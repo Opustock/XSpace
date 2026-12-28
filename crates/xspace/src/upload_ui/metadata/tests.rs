@@ -120,6 +120,8 @@ fn the_csv_is_optional_and_details_show_only_the_requested_row() {
         assert!(Records::new(&t.0).unfinished().unwrap().is_empty());
         let details = w.on_key(&ctx, key(KeyCode::Char('3')));
         assert!(details.print.iter().all(|l| !l.text.contains("Sunrise")));
+        assert_eq!(w.screen, Screen::Review);
+        keys(&mut w, &ctx, &[KeyCode::Char('2'), KeyCode::Char('4')]);
         let shown = screen(&w, &ctx);
         for text in [
             "a.mp4",
@@ -135,11 +137,7 @@ fn the_csv_is_optional_and_details_show_only_the_requested_row() {
             assert!(shown.contains(text), "missing {text}: {shown}");
         }
         assert!(!shown.contains("Dusk"));
-        keys(
-            &mut w,
-            &ctx,
-            &[KeyCode::Esc, KeyCode::Char('2'), KeyCode::Char('2')],
-        );
+        keys(&mut w, &ctx, &[KeyCode::Esc, KeyCode::Char('2')]);
         w.on_paste(&ctx, "new.csv");
         keys(&mut w, &ctx, &[KeyCode::Esc, KeyCode::Esc]);
         assert_eq!(w.screen, Screen::Review);
@@ -167,7 +165,7 @@ fn long_rows_are_bounded_and_a_second_video_can_be_reviewed() {
     );
     let mut w = review(&t, &ctx);
     choose(&mut w, &ctx, &csv);
-    keys(&mut w, &ctx, &[KeyCode::Char('3')]);
+    keys(&mut w, &ctx, &[KeyCode::Char('2'), KeyCode::Char('4')]);
     let first = screen(&w, &ctx);
     assert!(
         first.contains("1/2") && first.contains("a.mp4 · CSV line 3"),
@@ -193,6 +191,8 @@ fn long_rows_are_bounded_and_a_second_video_can_be_reviewed() {
     assert!(printed.iter().any(|l| l.text.contains("evening")));
     keys(&mut w, &ctx, &[KeyCode::Down]);
     assert_eq!(w.screen, Screen::Pair(0));
+    keys(&mut w, &ctx, &[KeyCode::Esc]);
+    assert_eq!(w.screen, Screen::Metadata);
 }
 
 #[test]

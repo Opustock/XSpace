@@ -223,6 +223,25 @@ impl UploadWizard {
         rows
     }
 
+    /// A source's path with its files and size on the right.
+    fn source_line(&self, ctx: &Ctx, i: usize, mark: &str, inner: usize) -> String {
+        let m = &ctx.msgs;
+        let report = &self.scan.sources[i];
+        let detail = m.fmt(
+            "upload.ui.source",
+            &[
+                ("files", &m.plural("upload.files", report.files as u64)),
+                ("size", &m.size(report.bytes)),
+            ],
+        );
+        let room = inner.saturating_sub(ui::width(&detail) + 4);
+        let path = ui::fit_left(
+            &upload::escaped(&paths::display(&self.sources[i].path)),
+            room,
+        );
+        ui::spread(&format!("{mark}{path}"), &detail, inner)
+    }
+
     fn index_of(&self, row: Row) -> usize {
         self.rows().iter().position(|r| *r == row).unwrap_or(0)
     }
@@ -415,12 +434,7 @@ impl UploadWizard {
             Pick::Chose(1) if with_metadata => self.open_metadata(ctx),
             Pick::Chose(i) if i == 1 + usize::from(with_metadata) => {
                 let plan = self.plan.as_ref().unwrap();
-                let mut lines = vec![out(Tone::Title, ctx.msgs.get("upload.title"))];
-                lines.extend(upload::report(&ctx.msgs, plan).0);
-                if matches!(plan.dreamstime_csv(), Ok(Some(_))) {
-                    self.screen = Screen::Pair(0);
-                }
-                return Step::details(lines);
+                return Step::details(upload::details(&ctx.msgs, plan));
             }
             Pick::Chose(_) | Pick::Back => {
                 self.leave_review(ctx);
@@ -475,21 +489,7 @@ impl UploadWizard {
                     let style = if here { s.selected() } else { Style::default() };
                     match row {
                         Row::Source(i) => {
-                            let report = &self.scan.sources[i];
-                            let detail = m.fmt(
-                                "upload.ui.source",
-                                &[
-                                    ("files", &m.plural("upload.files", report.files as u64)),
-                                    ("size", &m.size(report.bytes)),
-                                ],
-                            );
-                            let room = inner.saturating_sub(ui::width(&detail) + 4);
-                            let path = ui::fit_left(
-                                &upload::escaped(&paths::display(&self.sources[i].path)),
-                                room,
-                            );
-                            let line = ui::spread(&format!("{mark}{path}"), &detail, inner);
-                            body.push(Line::styled(line, style));
+                            body.push(Line::styled(self.source_line(ctx, i, mark, inner), style));
                         }
                         Row::Subfolders(i) => {
                             let report = &self.scan.sources[i];
@@ -552,6 +552,10 @@ impl UploadWizard {
             Screen::Targets => {
                 let mut keys = "upload.ui.keys.targets";
                 if let Some(grid) = &self.grid {
+                    if grid.is_list() && !self.sources.is_empty() {
+                        body.push(Line::styled(self.source_line(ctx, 0, "", inner), s.dim));
+                        body.push(Line::raw(""));
+                    }
                     focus = Some((body.len() + grid.focus()) as u16);
                     pinned = body.len() as u16 + grid.header();
                     body.extend(grid.lines(s, inner, m.get("upload.ui.next")));
@@ -599,41 +603,87 @@ impl UploadWizard {
 
     /// One line per agency with what it would get, and a line under it for what
     /// it wouldn't.
+    /// The check: the sources, then one row per agency with what goes and
+    /// the main reason for what stays; Details lists every file.
     fn review_lines(&self, ctx: &Ctx, s: &Styles, inner: usize) -> Vec<Line<'static>> {
         let m = &ctx.msgs;
         let plan = self.plan.as_ref().unwrap();
+        let mut lines: Vec<Line<'static>> = (0..self.sources.len())
+            .map(|i| Line::styled(self.source_line(ctx, i, "", inner), s.dim))
+            .collect();
+        lines.push(Line::raw(""));
         let previews = plan.previews();
-        let names: Vec<String> = previews
+        let rows: Vec<[String; 3]> = previews
             .iter()
             .map(|p| {
-                if p.agency.tested {
+                let name = if p.agency.tested {
                     p.agency.name.to_string()
                 } else {
                     format!("{} ({})", p.agency.name, m.get("upload.ui.untested"))
-                }
+                };
+                let send = if p.send.is_empty() {
+                    m.count(0)
+                } else {
+                    m.fmt(
+                        "upload.ui.source",
+                        &[
+                            ("files", &m.plural("upload.files", p.send.len() as u64)),
+                            ("size", &m.size(p.bytes)),
+                        ],
+                    )
+                };
+                let groups = upload::refusal_groups(m, plan.scan(), p);
+                let left = match groups.first() {
+                    None => String::new(),
+                    Some((reason, _)) => {
+                        let mut text = format!("{} · {reason}", m.count(p.refused.len() as u64));
+                        if groups.len() > 1 {
+                            let more = m.count(groups.len() as u64 - 1);
+                            text.push(' ');
+                            text.push_str(&m.fmt("upload.more", &[("count", &more)]));
+                        }
+                        text
+                    }
+                };
+                [name, send, left]
             })
             .collect();
-        let column = names.iter().map(|n| ui::width(n)).max().unwrap_or(0) + 2;
-        let mut lines = Vec::new();
-        for (p, name) in previews.iter().zip(names) {
-            let summary = if p.send.is_empty() {
-                m.get("upload.ui.nothing").to_string()
-            } else {
-                m.fmt(
-                    "upload.ui.source",
-                    &[
-                        ("files", &m.plural("upload.files", p.send.len() as u64)),
-                        ("size", &m.size(p.bytes)),
-                    ],
-                )
+        let header = [
+            m.get("upload.ui.col.agency").to_string(),
+            m.get("upload.ui.col.send").to_string(),
+            m.get("upload.ui.col.left").to_string(),
+        ];
+        let width_of = |col: usize| {
+            rows.iter()
+                .map(|r| ui::width(&r[col]))
+                .chain([ui::width(&header[col])])
+                .max()
+                .unwrap_or(0)
+                + 2
+        };
+        let (first, second) = (width_of(0), width_of(1));
+        let row = |cells: &[String; 3]| {
+            let pad = |text: &str, to: usize| {
+                format!("{text}{}", " ".repeat(to.saturating_sub(ui::width(text))))
             };
-            let pad = " ".repeat(column - ui::width(&name));
-            lines.push(Line::raw(format!("{name}{pad}{summary}")));
+            let room = inner.saturating_sub(first + second);
+            let last = if ui::width(&cells[2]) > room {
+                let cut: String = cells[2].chars().take(room.saturating_sub(1)).collect();
+                format!("{cut}…")
+            } else {
+                cells[2].clone()
+            };
+            format!("{}{}{last}", pad(&cells[0], first), pad(&cells[1], second))
+        };
+        lines.push(Line::styled(row(&header), s.dim));
+        for (p, cells) in previews.iter().zip(&rows) {
+            let style = if p.refused.is_empty() {
+                Style::default()
+            } else {
+                s.warn
+            };
+            lines.push(Line::styled(row(cells), style));
             let mut notes = Vec::new();
-            if !p.refused.is_empty() {
-                let files = m.plural("upload.files", p.refused.len() as u64);
-                notes.push(m.fmt("upload.ui.refused", &[("files", &files)]));
-            }
             let cautioned: HashSet<usize> = p.cautions.iter().map(|(i, _)| *i).collect();
             if !cautioned.is_empty() {
                 notes.push(m.plural("upload.ui.cautions", cautioned.len() as u64));
@@ -654,6 +704,7 @@ impl UploadWizard {
                 lines.push(Line::styled(format!("  {line}"), s.warn));
             }
         }
+        lines.push(Line::raw(""));
         lines.extend(self.metadata_lines(ctx, s, inner));
         if plan.has_held_files() {
             lines.push(Line::styled(m.get("upload.record.hold").to_owned(), s.warn));
@@ -668,9 +719,14 @@ impl UploadWizard {
     }
 }
 
-fn review_menu(ctx: &Ctx, can_send: bool, with_metadata: bool) -> Menu {
+/// The check's menu. Send says how many agencies it reaches.
+fn review_menu(ctx: &Ctx, can_send: bool, agencies: usize, with_metadata: bool) -> Menu {
     let m = &ctx.msgs;
-    let send = Item::new(m.get("upload.ui.send"));
+    let send = if can_send && agencies > 0 {
+        Item::new(m.plural("upload.ui.send_to", agencies as u64))
+    } else {
+        Item::new(m.get("upload.ui.send"))
+    };
     let mut items = vec![if can_send { send } else { send.disabled() }];
     if with_metadata {
         items.push(Item::new(m.get("upload.csv.action")));
@@ -872,10 +928,16 @@ mod tests {
         w.on_key(&ctx, key(KeyCode::Enter));
         assert_eq!(w.screen, Screen::Review);
         let text = screen(&w, &ctx);
-        assert!(text.contains("Shutterstock  1 file · 1.2 MB"), "{text}");
-        assert!(text.contains("  1 file not sent"), "{text}");
-        assert!(text.contains("Dreamstime    1 file · 2.0 MB"), "{text}");
-        assert!(text.contains("› 1. Send"), "{text}");
+        assert!(
+            text.contains("Agency        To send          Left out"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Shutterstock  1 file · 1.2 MB  1 · "),
+            "{text}"
+        );
+        assert!(text.contains("Dreamstime    1 file · 2.0 MB  \n"), "{text}");
+        assert!(text.contains("› 1. Send to 2 agencies"), "{text}");
         assert!(text.contains("FTPS"), "{text}");
         assert!(text.contains("2. Dreamstime metadata"), "{text}");
         assert!(text.contains("3. See the details"), "{text}");
@@ -966,11 +1028,61 @@ mod tests {
         let mut w = UploadWizard::new(&ctx, &t.0.join("SS").display().to_string());
         w.on_key(&ctx, key(KeyCode::Enter));
         assert_eq!(w.screen, Screen::Targets);
-        let keys = w.view(&ctx, &Styles::new(false), 80).keys;
+        let view = w.view(&ctx, &Styles::new(false), 80);
+        let keys = &view.keys;
         assert!(
             keys.starts_with("↑↓ move ·") && !keys.contains('←'),
             "{keys}"
         );
+        let first = text_of(&view.body[..1]);
+        assert!(
+            first.contains("SS") && first.contains("2 files · 2.4 MB"),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn details_name_each_reason_once_with_every_file_and_esc_returns_to_the_check() {
+        let ctx = ctx();
+        let t = TempDir::new();
+        for i in 1..=12 {
+            t.write(
+                &format!("batch/small-{i:02}.jpg"),
+                &jpeg(1000, 1000, 1_200_000),
+            );
+        }
+        t.write("batch/big.jpg", &jpeg(4000, 3000, 1_200_000));
+        let mut w = UploadWizard::new(&ctx, &t.0.join("batch").display().to_string());
+        w.on_key(&ctx, key(KeyCode::Enter));
+        for _ in 0..AGENCIES.len() {
+            w.on_key(&ctx, key(KeyCode::Char(' ')));
+            w.on_key(&ctx, key(KeyCode::Down));
+        }
+        w.on_key(&ctx, key(KeyCode::Enter));
+        assert_eq!(w.screen, Screen::Review);
+        let check = screen(&w, &ctx);
+        assert!(check.contains("12 · under 4 MP"), "{check}");
+        assert!(check.contains("› 1. Send to 4 agencies"), "{check}");
+        let step = w.on_key(&ctx, key(KeyCode::Char('2')));
+        assert!(step.expand);
+        let printed: Vec<String> = step.print.iter().map(|l| l.text.clone()).collect();
+        let four: Vec<_> = printed
+            .iter()
+            .filter(|l| l.contains("under 4 MP"))
+            .collect();
+        assert_eq!(four.len(), 1, "{printed:#?}");
+        assert!(
+            four[0].contains("Adobe Stock, Shutterstock, Vecteezy"),
+            "{}",
+            four[0]
+        );
+        let names = printed
+            .iter()
+            .filter(|l| l.contains("small-12.jpg"))
+            .count();
+        assert_eq!(names, 2, "one list per reason: {printed:#?}");
+        assert!(printed.iter().all(|l| !l.contains("more")), "{printed:#?}");
+        assert_eq!(w.screen, Screen::Review);
     }
 
     #[test]

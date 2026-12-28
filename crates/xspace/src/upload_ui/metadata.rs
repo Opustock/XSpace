@@ -45,7 +45,12 @@ impl UploadWizard {
     fn checked(&mut self, ctx: &Ctx, plan: Plan) {
         let editable = (plan.original().is_none() && plan.has_dreamstime_videos())
             || (self.csv.is_some() && !matches!(plan.dreamstime_csv(), Ok(None)));
-        self.review = review_menu(ctx, send::has_work(&plan), editable);
+        let agencies = plan
+            .previews()
+            .iter()
+            .filter(|p| !p.send.is_empty())
+            .count();
+        self.review = review_menu(ctx, send::has_work(&plan), agencies, editable);
         self.plan = Some(plan);
         self.screen = Screen::Review;
         self.notice = None;
@@ -75,6 +80,10 @@ impl UploadWizard {
         ];
         if self.csv.is_some() {
             items.push(Item::new(m.get("upload.csv.recheck")));
+            let plan = self.plan.as_ref().unwrap();
+            if matches!(plan.dreamstime_csv(), Ok(Some(_))) && rows(plan).next().is_some() {
+                items.push(Item::new(m.get("upload.csv.pairs")));
+            }
         }
         self.csv_menu = Menu::new(items, true);
         self.csv_menu.selected = usize::from(self.csv.is_some());
@@ -101,6 +110,7 @@ impl UploadWizard {
                     self.screen = Screen::CsvPath;
                 }
                 Pick::Chose(2) => self.change_csv(ctx, self.csv.clone()),
+                Pick::Chose(3) => self.screen = Screen::Pair(0),
                 Pick::Back => self.screen = Screen::Review,
                 _ => (),
             },
@@ -129,7 +139,7 @@ impl UploadWizard {
                 let plan = self.plan.as_ref().unwrap();
                 let count = rows(plan).count();
                 match key.code {
-                    KeyCode::Esc => self.screen = Screen::Review,
+                    KeyCode::Esc => self.screen = Screen::Metadata,
                     KeyCode::Up | KeyCode::Left => {
                         self.screen = Screen::Pair((at + count - 1) % count)
                     }
