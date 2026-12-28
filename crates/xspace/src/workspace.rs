@@ -21,7 +21,7 @@ use ratatui::{
 use xspace_core::VERSION;
 
 use crate::{
-    anim::{self, Rain},
+    anim,
     commands::{self, Open, Outcome},
     context::Ctx,
     dialog::Dialog,
@@ -53,8 +53,6 @@ pub struct Workspace {
     command_open: bool,
     status: Output,
     details: Option<Reader>,
-    rain: Rain,
-    tick: u64,
     exit_armed_at: Option<Instant>,
     pub check: Option<Check>,
 }
@@ -69,8 +67,6 @@ impl Workspace {
             command_open: false,
             status: Vec::new(),
             details: None,
-            rain: Rain::new(),
-            tick: 0,
             exit_armed_at: None,
             check,
         };
@@ -93,17 +89,12 @@ impl Workspace {
         matches!(&self.page, Page::Tool(dialog) if dialog.busy()) || self.check.is_some()
     }
 
+    /// Whether the screen changes on its own: work in progress, or a
+    /// reminder to press again that times out. Home is still while it waits.
     pub fn animating(&self) -> bool {
-        (matches!(self.page, Page::Home) && self.details.is_none())
-            || (self.command_open && self.command.exit_armed())
+        (self.command_open && self.command.exit_armed())
             || matches!(&self.page, Page::Tool(dialog) if dialog.busy())
             || self.exit_armed()
-    }
-
-    pub fn tick_anim(&mut self, area: Rect) {
-        self.tick = self.tick.wrapping_add(1);
-        self.rain.fit(area.width, area.height);
-        self.rain.tick();
     }
 
     pub fn poll_background(&mut self, ctx: &mut Ctx) {
@@ -344,7 +335,6 @@ impl Workspace {
     }
 
     fn draw_home(&self, frame: &mut Frame, area: Rect, ctx: &Ctx, s: &Styles) {
-        layout::draw_home_rain(frame, area, &self.rain, s);
         let mut lines = anim::logo_lines(area.width, s);
         lines.push(Line::raw(""));
         lines.push(Line::styled(ctx.msgs.get("app.tagline").to_string(), s.dim));
@@ -489,7 +479,6 @@ mod tests {
     fn home_lists_every_tool_and_opens_photo() {
         let mut ctx = ctx();
         let mut ws = Workspace::new(&ctx);
-        ws.tick_anim(Rect::new(0, 0, 80, 24));
         let home = drawn(&mut ws, &ctx, 80, 24);
         assert!(home.contains("XSpace"), "{home}");
         assert!(home.contains("Photo"), "{home}");
@@ -522,15 +511,22 @@ mod tests {
     }
 
     #[test]
-    fn animation_ticks_are_safe_on_small_and_large_screens() {
-        let ctx = ctx();
-        let mut ws = Workspace::new(&ctx);
+    fn home_is_still_while_it_waits() {
+        let mut c = ctx();
+        let mut ws = Workspace::new(&c);
+        assert!(!ws.animating());
         for (w, h) in [(1, 1), (20, 6), (40, 12), (80, 24), (120, 40)] {
-            for _ in 0..20 {
-                ws.tick_anim(Rect::new(0, 0, w, h));
-            }
-            let _ = drawn(&mut ws, &ctx, w.max(1), h.max(1));
+            let first = drawn(&mut ws, &c, w, h);
+            assert_eq!(first, drawn(&mut ws, &c, w, h), "{w}x{h}");
         }
+        // Past the menu, the wide home pane is blank: nothing falls behind it.
+        let wide = drawn(&mut ws, &c, 120, 40);
+        for row in wide.lines().skip(1).take(36) {
+            let inside: String = row.chars().skip(80).take(38).collect();
+            assert!(inside.trim().is_empty(), "{row}");
+        }
+        ws.on_key(&mut c, key(KeyCode::Esc));
+        assert!(ws.animating(), "the reminder to press again times out");
     }
 
     #[test]

@@ -133,7 +133,8 @@ impl UploadWizard {
             "upload.ui.reading"
         };
         let seconds = job.started.elapsed().as_secs().to_string();
-        Some(ctx.msgs.fmt(key, &[("seconds", &seconds)]))
+        let text = ctx.msgs.fmt(key, &[("seconds", &seconds)]);
+        Some(format!("{} {text}", crate::anim::spinner()))
     }
 
     /// Lists the files in `sources`, then shows them with their agencies.

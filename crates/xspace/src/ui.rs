@@ -24,9 +24,6 @@ use xspace_core::paths;
 
 use crate::output::{ACCENT, Output, escaped};
 
-/// Matrix rain, kept dim so it never competes with the text in front of it.
-pub const RAIN: Color = Color::Rgb(52, 120, 72);
-pub const RAIN_HEAD: Color = Color::Rgb(134, 239, 172);
 pub const OK: Color = Color::Rgb(74, 222, 128);
 
 #[derive(Clone, Copy)]
@@ -36,8 +33,6 @@ pub struct Styles {
     pub warn: Style,
     pub fail: Style,
     pub ok: Style,
-    pub rain: Style,
-    pub rain_head: Style,
 }
 
 impl Styles {
@@ -49,8 +44,6 @@ impl Styles {
                 warn: Style::default().fg(Color::Yellow),
                 fail: Style::default().fg(Color::Red),
                 ok: Style::default().fg(OK),
-                rain: Style::default().fg(RAIN),
-                rain_head: Style::default().fg(RAIN_HEAD),
             }
         } else {
             Styles {
@@ -59,8 +52,6 @@ impl Styles {
                 warn: Style::default(),
                 fail: Style::default(),
                 ok: Style::default(),
-                rain: Style::default(),
-                rain_head: Style::default(),
             }
         }
     }

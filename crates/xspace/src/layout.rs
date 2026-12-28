@@ -13,7 +13,6 @@ use ratatui::{
 };
 
 use crate::{
-    anim::{self, Rain},
     context::Ctx,
     ui::{Styles, width},
 };
@@ -126,14 +125,6 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, keys: &str, s: &Styles) {
         format!(" {keys}")
     };
     frame.render_widget(Paragraph::new(Line::styled(shown, s.dim)), area);
-}
-
-/// Rain behind the home pane. Drawn first so later text covers it.
-pub fn draw_home_rain(frame: &mut Frame, area: Rect, rain: &Rain, s: &Styles) {
-    if area.width < 40 || area.height < 10 {
-        return;
-    }
-    anim::paint_rain(rain, area, frame.buffer_mut(), s);
 }
 
 #[cfg(test)]

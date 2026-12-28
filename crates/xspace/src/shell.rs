@@ -355,8 +355,6 @@ pub fn run(ctx: &mut Ctx) -> io::Result<()> {
     let mut term: Term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     loop {
         check_shutdown(ctx)?;
-        let size = term.size()?;
-        workspace.tick_anim(Rect::new(0, 0, size.width, size.height));
         term.draw(|frame| workspace.render(frame, ctx, color))?;
 
         let ready = wait_for_input(ctx, &workspace, event::poll)?;

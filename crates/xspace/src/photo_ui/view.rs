@@ -162,7 +162,7 @@ impl PhotoWizard {
                 view.body.push(path(m, "photo.source", &self.source, width));
                 view.body.push(Line::raw(""));
                 view.body.push(Line::styled(
-                    format!("{}  {}", anim::spinner(0), m.get("photo.reading")),
+                    format!("{}  {}", anim::spinner(), m.get("photo.reading")),
                     s.accent,
                 ));
                 view.body.push(Line::styled(
@@ -265,11 +265,7 @@ impl PhotoWizard {
                 view.body.push(Line::raw(""));
                 let bar = ui::progress_bar(run.finished, ready, width.clamp(8, 32));
                 view.body.push(Line::styled(
-                    format!(
-                        "{}  {bar}  {n}/{}",
-                        anim::spinner(run.finished as u64),
-                        plan.counts().ready
-                    ),
+                    format!("{}  {bar}  {n}/{}", anim::spinner(), plan.counts().ready),
                     s.accent,
                 ));
                 if let Some(i) = run.active {
