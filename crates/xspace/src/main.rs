@@ -114,9 +114,7 @@ enum AccountsAction {
 
 // Clap builds help before resolving the language saved in the config.
 fn cli_help(key: &str) -> String {
-    static EN: std::sync::LazyLock<std::collections::HashMap<String, String>> =
-        std::sync::LazyLock::new(|| i18n::catalog(i18n::Lang::En));
-    EN[key].clone()
+    i18n::catalog(i18n::Lang::En)[key].clone()
 }
 
 // Keep one listener for the entire job. On Windows an unhandled Ctrl+C

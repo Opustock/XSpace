@@ -6,7 +6,7 @@
 //! `locales/en.toml` and `locales/id.toml`, built into the program; a test
 //! keeps their keys and placeholders in step.
 
-use std::{collections::HashMap, env};
+use std::{collections::HashMap, env, sync::LazyLock};
 
 use crate::config::LanguageSetting;
 
@@ -58,22 +58,25 @@ pub fn system_locale() -> Option<String> {
     sys_locale::get_locale()
 }
 
-const EN: &str = include_str!("../locales/en.toml");
-const ID: &str = include_str!("../locales/id.toml");
-
-/// A catalog, as `key = "message"` pairs.
-pub fn catalog(lang: Lang) -> HashMap<String, String> {
-    let source = match lang {
-        Lang::En => EN,
-        Lang::Id => ID,
-    };
+fn parse(source: &str) -> HashMap<String, String> {
     toml::from_str(source).expect("the built-in message catalogs are valid TOML")
+}
+
+/// Help, the shell and language changes share one catalog per language.
+pub fn catalog(lang: Lang) -> &'static HashMap<String, String> {
+    static EN: LazyLock<HashMap<String, String>> =
+        LazyLock::new(|| parse(include_str!("../locales/en.toml")));
+    static ID: LazyLock<HashMap<String, String>> =
+        LazyLock::new(|| parse(include_str!("../locales/id.toml")));
+    match lang {
+        Lang::En => &EN,
+        Lang::Id => &ID,
+    }
 }
 
 pub struct Messages {
     lang: Lang,
-    messages: HashMap<String, String>,
-    english: HashMap<String, String>,
+    messages: &'static HashMap<String, String>,
 }
 
 impl Messages {
@@ -81,7 +84,6 @@ impl Messages {
         Messages {
             lang,
             messages: catalog(lang),
-            english: catalog(Lang::En),
         }
     }
 
@@ -93,7 +95,7 @@ impl Messages {
     pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
         self.messages
             .get(key)
-            .or_else(|| self.english.get(key))
+            .or_else(|| catalog(Lang::En).get(key))
             .map(String::as_str)
             .unwrap_or(key)
     }
@@ -179,7 +181,7 @@ mod tests {
         let en_keys: BTreeSet<_> = en.keys().collect();
         let id_keys: BTreeSet<_> = id.keys().collect();
         assert_eq!(en_keys, id_keys, "keys differ between en.toml and id.toml");
-        for (key, text) in &en {
+        for (key, text) in en {
             assert!(!text.trim().is_empty(), "{key} is empty in en.toml");
             assert!(!id[key].trim().is_empty(), "{key} is empty in id.toml");
             assert_eq!(
@@ -201,6 +203,18 @@ mod tests {
         assert_eq!(Lang::resolve(auto, None), Lang::En);
         assert_eq!(Lang::resolve(LanguageSetting::Id, Some("en-US")), Lang::Id);
         assert_eq!(Lang::resolve(LanguageSetting::En, Some("id-ID")), Lang::En);
+    }
+
+    #[test]
+    fn messages_share_their_catalog_across_contexts() {
+        for lang in [Lang::En, Lang::Id] {
+            let first = Messages::new(lang);
+            let other = Messages::new(lang);
+            assert!(std::ptr::eq(
+                first.get("shell.unknown"),
+                other.get("shell.unknown")
+            ));
+        }
     }
 
     #[test]
