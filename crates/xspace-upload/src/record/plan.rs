@@ -452,8 +452,20 @@ impl Plan {
         if !upload.taking_from.is_empty() {
             catalog.finish_move(&mut upload)?;
         }
+        // A takeover can put older entries ahead of new ones. Index their
+        // positions once without sorting the record or duplicating its paths.
+        let by_path = upload
+            .files
+            .iter()
+            .map(|(agency, entries)| {
+                let mut order: Vec<_> = (0..entries.len()).collect();
+                order.sort_unstable_by_key(|&i| &entries[i].path);
+                (agency.clone(), order)
+            })
+            .collect();
         let session = Session {
             records: records.clone(),
+            by_path,
             upload: Mutex::new(upload),
             _locks: locks,
         };
@@ -498,6 +510,7 @@ impl Reserved {
 
 pub(crate) struct Session {
     records: Records,
+    by_path: BTreeMap<String, Vec<usize>>,
     upload: Mutex<Upload>,
     _locks: Vec<File>,
 }
@@ -509,16 +522,31 @@ impl Session {
 
     pub(crate) fn checkpoint(&self, agency: &str, path: &Path, status: Status) -> io::Result<()> {
         let mut upload = self.upload.lock().map_err(|_| invalid())?;
-        let mut next = upload.clone();
-        let entry = next
-            .files
-            .get_mut(agency)
-            .and_then(|entries| entries.iter_mut().find(|e| e.path == path))
-            .ok_or_else(invalid)?;
+        let order = self.by_path.get(agency).ok_or_else(invalid)?;
+        let entries = upload.files.get_mut(agency).ok_or_else(invalid)?;
+        let pos = order
+            .binary_search_by(|&i| entries[i].path.as_path().cmp(path))
+            .map_err(|_| invalid())?;
+        let slot = order[pos];
+        let entry = &mut entries[slot];
+        let previous_ms = entry.sent_ms;
         entry.sent_ms = (status == Status::Sent).then(now_ms);
-        entry.status = status;
-        self.records.save(&mut next)?;
-        *upload = next;
+        let previous = std::mem::replace(&mut entry.status, status);
+
+        // Only completion changes fields outside this entry (CSV, receipts and
+        // video proofs). Keep those intact until the atomic write succeeds.
+        let result = if upload.done() || upload.finished() {
+            let mut next = upload.clone();
+            self.records.save(&mut next).map(|()| *upload = next)
+        } else {
+            write(&self.records.path(upload.id), &*upload)
+        };
+        if let Err(error) = result {
+            let entry = &mut upload.files.get_mut(agency).ok_or_else(invalid)?[slot];
+            entry.status = previous;
+            entry.sent_ms = previous_ms;
+            return Err(error);
+        }
         Ok(())
     }
 }
@@ -541,6 +569,44 @@ impl From<&Outcome> for Status {
 mod tests {
     use super::*;
     use crate::record::tests::{batch, review};
+
+    #[test]
+    fn an_intermediate_checkpoint_keeps_other_entries_in_place() {
+        let (dir, records) = batch();
+        let agency = crate::agency::find("adobe").unwrap();
+        let sources = ["b.mp4", "a.mp4"].map(|name| Source {
+            path: dir.0.join("batch").join(name),
+            subfolders: false,
+        });
+        let plan = Plan::new(
+            Some(&dir.0),
+            &sources,
+            &[vec![agency], vec![agency]],
+            Mode::Remaining,
+        )
+        .unwrap();
+        let reserved = plan.reserve().unwrap();
+        let session = &reserved.session;
+        let original = records.unfinished().unwrap().remove(0);
+        let entries = &original.files["adobe"];
+        assert!(entries[0].path > entries[1].path);
+        assert!(
+            session
+                .checkpoint("adobe", &dir.0.join("absent.mp4"), Status::Sent)
+                .is_err()
+        );
+        let before = session.upload.lock().unwrap().files["adobe"].as_ptr();
+        session
+            .checkpoint("adobe", &entries[1].path, Status::Unconfirmed)
+            .unwrap();
+        let current = records.load(original.id).unwrap();
+        assert_eq!(current.files["adobe"][0], entries[0]);
+        assert_eq!(current.files["adobe"][1].status, Status::Unconfirmed);
+        assert_eq!(
+            session.upload.lock().unwrap().files["adobe"].as_ptr(),
+            before
+        );
+    }
 
     #[test]
     fn a_failed_start_checkpoint_cannot_leak_into_a_later_save() {

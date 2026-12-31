@@ -352,6 +352,35 @@ fn only_unfinished_csv_uploads_require_the_new_reader_and_never_store_text() {
 }
 
 #[test]
+fn a_failed_final_checkpoint_keeps_the_csv_and_the_unconfirmed_file() {
+    let (dir, records, csv) = videos();
+    let reserved = checked(&dir, &[DREAMSTIME], &csv).reserve().unwrap();
+    let session = &reserved.session;
+    let first = dir.0.join("batch/a.mp4");
+    let last = dir.0.join("batch/b.mp4");
+    session
+        .checkpoint(DREAMSTIME, &first, Status::Sent)
+        .unwrap();
+    session
+        .checkpoint(DREAMSTIME, &last, Status::Unconfirmed)
+        .unwrap();
+    let before = records.unfinished().unwrap().remove(0);
+    let path = records.path(before.id);
+    let backup = path.with_extension("saved");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(session.checkpoint(DREAMSTIME, &last, Status::Sent).is_err());
+    assert_eq!(*session.upload.lock().unwrap(), before);
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    session.checkpoint(DREAMSTIME, &last, Status::Sent).unwrap();
+    let done = records.load(before.id).unwrap();
+    assert!(done.finished());
+    assert!(done.dreamstime_csv().is_none());
+    legacy(&records, &done);
+}
+
+#[test]
 fn incomplete_or_misplaced_proofs_do_not_turn_into_an_original_upload() {
     let (dir, records, csv) = videos();
     drop(checked(&dir, BOTH, &csv).reserve().unwrap());
