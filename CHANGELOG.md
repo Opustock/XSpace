@@ -7,6 +7,7 @@ All notable changes to XSpace are recorded here. The format follows
 ## [Unreleased]
 
 - Upload previews count excluded subfolders without opening them to count their files.
+- Preparing photos uses less memory when resizing large JPEGs to 50 MP.
 
 ## [0.4.0] - 2026-12-28
 

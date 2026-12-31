@@ -308,6 +308,41 @@ fn a_multiframe_input_is_not_silently_reduced_to_its_first_image() {
 }
 
 #[test]
+fn downsampling_reuses_the_input_without_mixing_channels() {
+    let from = Dimensions {
+        width: 97,
+        height: 65,
+    };
+    let to = Dimensions {
+        width: 83,
+        height: 53,
+    };
+    let mut input = Vec::with_capacity(3 * from.area() as usize);
+    for y in 0..from.height {
+        for x in 0..from.width {
+            input.extend([x as u8 * 2, 121, y as u8 * 3]);
+        }
+    }
+    let start = input.as_ptr();
+    let output = pixels::resize(input, from, to).unwrap();
+    assert_eq!(output.len(), 3 * to.area() as usize);
+    assert_eq!(output.as_ptr(), start);
+    for (y, row) in output.chunks_exact(3 * usize::from(to.width)).enumerate() {
+        for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(pixel[0], output[3 * x]);
+            assert_eq!(pixel[1], 121);
+            assert_eq!(pixel[2], row[2]);
+            if x > 0 {
+                assert!(pixel[0] > row[3 * (x - 1)]);
+            }
+            if y > 0 {
+                assert!(pixel[2] > output[3 * ((y - 1) * usize::from(to.width) + x) + 2]);
+            }
+        }
+    }
+}
+
+#[test]
 fn downsampling_averages_light_rather_than_srgb_bytes() {
     let input = [0, 0, 0, 255, 255, 255].repeat(128);
     let output = pixels::resize(

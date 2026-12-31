@@ -212,7 +212,7 @@ impl Plan {
         }
         let path = self.input.path.join(name);
         let data = source.read(&path)?;
-        let result = crate::prepare(&data, self.size).map_err(Problem::Image)?;
+        let result = crate::prepare(data, self.size).map_err(Problem::Image)?;
         if !self.input.current() || !source.current(&path) {
             return Err(Problem::SourceChanged);
         }

@@ -83,7 +83,8 @@ pub fn preview(jpeg: &[u8], size: Size) -> Result<Preview, Error> {
 }
 
 /// Decode and encode once. Only the new sRGB profile goes into the output.
-pub fn prepare(jpeg: &[u8], size: Size) -> Result<Vec<u8>, Error> {
+pub fn prepare(input: impl AsRef<[u8]>, size: Size) -> Result<Vec<u8>, Error> {
+    let jpeg = input.as_ref();
     let header = header::read(jpeg)?;
     let plan = header.preview(size);
     header::check_scans(&jpeg[header.len..])?;
@@ -107,6 +108,8 @@ pub fn prepare(jpeg: &[u8], size: Size) -> Result<Vec<u8>, Error> {
     }
     let mut rgb = decoder.decode().map_err(|_| Error::InvalidJpeg)?;
     drop(decoder);
+    // A reviewed file owns its compressed input. Release it before resizing.
+    drop(input);
     if rgb.len() != 3 * header.frame.area() as usize {
         return Err(Error::InvalidJpeg);
     }
