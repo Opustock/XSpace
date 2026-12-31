@@ -19,7 +19,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "time"] }
-ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+ratatui = { version = "0.30.2", default-features = false, features = [
+    "crossterm", "layout-cache", "underline-color", "unstable-rendered-line-info",
+] }
 xspace-core = { path = "../xspace-core" }
 xspace-photo = { path = "../xspace-photo" }
 xspace-upload = { path = "../xspace-upload" }
