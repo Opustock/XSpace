@@ -6,6 +6,8 @@ All notable changes to XSpace are recorded here. The format follows
 
 ## [Unreleased]
 
+- Upload previews count excluded subfolders without opening them to count their files.
+
 ## [0.4.0] - 2026-12-28
 
 - The shell now runs full screen, with tools grouped by task on the home screen and a title showing where you are.

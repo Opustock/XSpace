@@ -221,7 +221,7 @@
 
 "upload.title" = "Pratinjau upload"
 "upload.source" = "{path}: {files}, {size}"
-"upload.left_out" = "{folders} berisi {files} tidak ikut; tambahkan --subfolders untuk menyertakannya"
+"upload.left_out" = "{folders} tidak ikut; tambahkan --subfolders untuk menyertakannya"
 "upload.unreadable" = "{items} tidak bisa dibaca"
 "upload.not_found" = "{path}: tidak ditemukan"
 "upload.not_file_or_folder" = "{path}: bukan berkas atau folder"
@@ -374,7 +374,7 @@
 "upload.ui.field" = "Folder atau berkas"
 "upload.ui.next" = "Lanjut"
 "upload.ui.source" = "{files} · {size}"
-"upload.ui.subfolders_off" = "[ ] sertakan {folders} berisi {files}"
+"upload.ui.subfolders_off" = "[ ] sertakan {folders}"
 "upload.ui.subfolders_on" = "[x] subfolder ikut"
 "upload.ui.not_found" = "Tidak ditemukan: {path}"
 "upload.ui.no_files" = "Tambahkan dulu folder atau berkas yang berisi berkas untuk dikirim."

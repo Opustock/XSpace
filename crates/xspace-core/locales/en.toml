@@ -221,7 +221,7 @@
 
 "upload.title" = "Upload preview"
 "upload.source" = "{path}: {files}, {size}"
-"upload.left_out" = "{folders} with {files} left out; add --subfolders to include them"
+"upload.left_out" = "{folders} left out; add --subfolders to include them"
 "upload.unreadable" = "{items} couldn't be read"
 "upload.not_found" = "{path}: not found"
 "upload.not_file_or_folder" = "{path}: not a file or a folder"
@@ -374,7 +374,7 @@
 "upload.ui.field" = "Folder or file"
 "upload.ui.next" = "Next"
 "upload.ui.source" = "{files} · {size}"
-"upload.ui.subfolders_off" = "[ ] include {folders} with {files}"
+"upload.ui.subfolders_off" = "[ ] include {folders}"
 "upload.ui.subfolders_on" = "[x] subfolders included"
 "upload.ui.not_found" = "Not found: {path}"
 "upload.ui.no_files" = "Add a folder or file with files to send first."

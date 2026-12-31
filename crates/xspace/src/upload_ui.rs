@@ -541,22 +541,9 @@ impl UploadWizard {
                             let text = if self.sources[i].subfolders {
                                 m.get("upload.ui.subfolders_on").to_string()
                             } else {
-                                m.fmt(
-                                    "upload.ui.subfolders_off",
-                                    &[
-                                        (
-                                            "folders",
-                                            &m.plural(
-                                                "upload.subfolders",
-                                                report.left_out_folders as u64,
-                                            ),
-                                        ),
-                                        (
-                                            "files",
-                                            &m.plural("upload.files", report.left_out_files as u64),
-                                        ),
-                                    ],
-                                )
+                                let folders =
+                                    m.plural("upload.subfolders", report.left_out_folders as u64);
+                                m.fmt("upload.ui.subfolders_off", &[("folders", &folders)])
                             };
                             let style = if here { s.selected() } else { s.dim };
                             body.push(Line::styled(format!("{mark}  {text}"), style));
@@ -961,7 +948,8 @@ mod tests {
         let text = screen(&w, &ctx);
         assert!(text.contains("2 files · 2.4 MB"), "{text}");
         assert!(
-            text.contains("[ ] include 1 subfolder with 1 file"),
+            text.lines()
+                .any(|line| line.trim_end().ends_with("[ ] include 1 subfolder")),
             "{text}"
         );
         assert!(text.contains("› Next"), "{text}");

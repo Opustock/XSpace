@@ -246,7 +246,26 @@ fn upload_previews_what_each_agency_would_take() {
     let text = stdout(&o);
     assert_eq!(o.status.code(), Some(0), "{text}");
     assert!(text.contains(": 5 files, 5.6 MB"), "{text}");
-    assert!(text.contains("1 subfolder with 1 file left out"), "{text}");
+    assert!(
+        text.contains("1 subfolder left out; add --subfolders"),
+        "{text}"
+    );
+    let id = stdout(&xspace(
+        &t.0,
+        &[
+            "--lang",
+            "id",
+            "upload",
+            args[1],
+            "--to",
+            "shutterstock",
+            "--dry-run",
+        ],
+    ));
+    assert!(
+        id.contains("1 subfolder tidak ikut; tambahkan --subfolders"),
+        "{id}"
+    );
     assert!(
         text.contains("Shutterstock: 3 files to send, 4.4 MB"),
         "{text}"

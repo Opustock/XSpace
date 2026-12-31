@@ -151,8 +151,8 @@ Service, the shell asks for each password once per session and keeps it in memor
 
 ### Sending
 
-1. Run `/upload` and add folders or files: type a path or drag them in. Files in subfolders stay behind unless you
-   tick the folder's subfolders.
+1. Run `/upload` and add folders or files: type a path or drag them in. The preview counts direct subfolders
+   but does not scan their contents unless you choose to include them.
 2. Choose the agencies for each folder. Each folder can go to different agencies.
 3. The check shows what each agency will get and why the rest stays behind. Choose **Send** to review the final
    counts by agency. **Back** is selected first. If any counts are cut off, enlarge the terminal before choosing

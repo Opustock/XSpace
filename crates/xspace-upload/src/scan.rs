@@ -161,9 +161,8 @@ pub(crate) fn details(file: &fs::File) -> io::Result<(u64, Identity)> {
 pub struct SourceReport {
     pub files: usize,
     pub bytes: u64,
-    /// Subfolders left out, and the files in them.
+    /// Direct subfolders left out. Their contents aren't scanned.
     pub left_out_folders: usize,
-    pub left_out_files: usize,
     /// Entries that couldn't be read.
     pub unreadable: usize,
     pub problem: Option<SourceProblem>,
@@ -302,7 +301,6 @@ impl Found<'_> {
                     }
                 } else {
                     self.report.left_out_folders += 1;
-                    self.report.left_out_files += count_files(&entry.path(), self.stop);
                 }
             } else if kind.is_file() {
                 match entry.metadata() {
@@ -330,25 +328,6 @@ fn sorted_entries(dir: &Path, unreadable: &mut usize) -> io::Result<Vec<fs::DirE
     });
     entries.sort_by_key(|e| e.file_name());
     Ok(entries)
-}
-
-/// The files in a folder and its subfolders, counted the way a scan would find them.
-fn count_files(dir: &Path, stop: &AtomicBool) -> usize {
-    if stop.load(Ordering::Relaxed) {
-        return 0;
-    }
-    let mut ignored = 0;
-    let Ok(entries) = sorted_entries(dir, &mut ignored) else {
-        return 0;
-    };
-    entries
-        .iter()
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => count_files(&e.path(), stop),
-            Ok(t) if t.is_file() => 1,
-            _ => 0,
-        })
-        .sum()
 }
 
 #[cfg(test)]
@@ -434,12 +413,14 @@ pub(crate) mod tests {
         t.write("day2/.hidden.mp4", b"1");
         let s = scan(&[folder(&t.0, false)]);
         assert_eq!(names(&s), ["top.mp4"]);
-        assert_eq!(
-            (s.sources[0].left_out_folders, s.sources[0].left_out_files),
-            (2, 3)
-        );
+        assert_eq!(s.sources[0].left_out_folders, 2);
+        t.write("day2/deeper/extra.mp4", b"extra");
+        assert_eq!(scan(&[folder(&t.0, false)]).sources, s.sources);
         let s = scan(&[folder(&t.0, true)]);
-        assert_eq!(names(&s), ["a.mp4", "b.mp4", "c.mp4", "top.mp4"]);
+        assert_eq!(
+            names(&s),
+            ["a.mp4", "b.mp4", "c.mp4", "extra.mp4", "top.mp4"]
+        );
         assert_eq!(s.sources[0].left_out_folders, 0);
     }
 
@@ -473,15 +454,14 @@ pub(crate) mod tests {
         let stop = AtomicBool::new(false);
         let found = scan_until(&[folder(&t.0, false)], &stop).unwrap();
         assert_eq!(names(&found), ["a.mp4"]);
-        assert_eq!(count_files(&t.0, &stop), 3);
+        assert_eq!(found.sources[0].left_out_folders, 1);
         stop.store(true, Ordering::Relaxed);
         assert!(scan_until(&[folder(&t.0, false)], &stop).is_none());
         for subfolders in [false, true] {
             let partial = list(&[folder(&t.0, subfolders)], &stop);
             assert!(partial.files.is_empty(), "{subfolders}");
-            assert_eq!(partial.sources[0].left_out_files, 0);
+            assert_eq!(partial.sources[0].left_out_folders, 0);
         }
-        assert_eq!(count_files(&t.0, &stop), 0);
     }
 
     #[test]

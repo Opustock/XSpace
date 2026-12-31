@@ -370,16 +370,9 @@ fn source_lines(m: &Messages, bases: &[PathBuf], scan: &Scan, o: &mut Output) ->
                 ));
                 if report.left_out_folders > 0 {
                     let folders = m.plural("upload.subfolders", report.left_out_folders as u64);
-                    let files = m.plural("upload.files", report.left_out_files as u64);
                     o.push(out(
                         Tone::Dim,
-                        format!(
-                            "  {}",
-                            m.fmt(
-                                "upload.left_out",
-                                &[("folders", &folders), ("files", &files)]
-                            )
-                        ),
+                        format!("  {}", m.fmt("upload.left_out", &[("folders", &folders)])),
                     ));
                 }
                 if report.unreadable > 0 {
