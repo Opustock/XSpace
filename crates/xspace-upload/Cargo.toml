@@ -21,7 +21,7 @@ test-servers = ["dep:rand", "dep:rcgen"]
 rand = { version = "0.10.5", optional = true }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"], optional = true }
 # ring rather than aws-lc-rs, as rustls; AWS Transfer needs ECDH over NIST curves (kex-ecdh).
-russh = { version = "0.66.2", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "ring",
     "cipher-aes-ctr",
     "cipher-aes-gcm",
@@ -46,7 +46,7 @@ xspace-core = { path = "../xspace-core" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 rand = "0.10.5"
